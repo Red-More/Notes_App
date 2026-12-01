@@ -371,7 +371,7 @@ fn initialize_params() -> Value {
     json!({
         "protocolVersion": INITIALIZE_PROTOCOL_VERSION,
         "capabilities": {},
-        "clientInfo": { "name": "notes-app", "version": "0.1.0" },
+        "clientInfo": { "name": "notes-app", "version": "0.1.1" },
     })
 }
 

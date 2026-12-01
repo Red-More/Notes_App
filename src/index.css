@@ -58,6 +58,12 @@
   --search-collapse-travel: calc(var(--large-title-height) + var(--search-bar-height));
   /* ===== Mobile safe-area adaptation spec =====
    * --safe-top / --safe-bottom : OS-reported insets (0 when the OS reports none).
+   * --safe-bottom-native       : Android WindowInsets bottom (nav bar or gesture
+   *                              handle, whichever reaches further), read by the
+   *                              Rust command `safe_area_insets` through
+   *                              src/system/safeArea.ts. The WebView reports no
+   *                              env() there, so it is merged into --safe-bottom
+   *                              above; it stays 0px on desktop and iOS.
    * --tabbar-offset            : fixed lift so bottom bars clear the gesture area
    *                              even if the WebView reports no inset.
    * --gesture-lift             : guaranteed clearance floor for edge-to-edge sheets.
@@ -79,7 +85,8 @@
    *   4. Never hardcode env()/px for bottom spacing in components; always use the tokens.
    */
   --safe-top: env(safe-area-inset-top);
-  --safe-bottom: env(safe-area-inset-bottom);
+  --safe-bottom-native: 0px;
+  --safe-bottom: max(env(safe-area-inset-bottom), var(--safe-bottom-native));
   --tabbar-offset: 10px;
   --nav-clearance: max(var(--tabbar-offset), var(--safe-bottom));
   --gesture-lift: 24px;
@@ -272,13 +279,17 @@ textarea {
 
 .tabbar {
   position: absolute;
-  bottom: var(--nav-clearance);
+  /* The system inset is reserved inside the bar instead of lifting it: the
+     surface runs to the screen edge (edge-to-edge) while the items stay clear
+     of the navigation bar / gesture handle. Without a native inset this is the
+     previous 10px fixed lift. */
+  bottom: max(0px, calc(var(--nav-clearance) - var(--safe-bottom-native)));
   left: 0;
   right: 0;
   display: flex;
   background: var(--surface);
   border-top: 1px solid var(--border);
-  padding: 6px 8px 6px;
+  padding: 6px 8px calc(6px + var(--safe-bottom-native));
   z-index: 30;
 }
 

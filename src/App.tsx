@@ -5,6 +5,7 @@ import { IconCalendar, IconChat, IconNote, IconTodo, IconUsers } from './compone
 import { applyTheme, getStoredTheme } from './theme'
 import { applyFontScale, getAppPrefs, subscribeAppPrefs, type StartTab } from './appPrefs'
 import { installKeyboardViewport } from './system/keyboard'
+import { installSafeAreaInsets } from './system/safeArea'
 import type { FolderScope } from './types'
 import { NOTES_ROOT_SCOPE } from './types'
 import NoteListPage from './pages/notes/NoteListPage'
@@ -121,6 +122,9 @@ function App() {
 
   // Track the visual viewport so the soft keyboard never covers the composer.
   useEffect(() => installKeyboardViewport(), [])
+
+  // Android reports its system bars natively; feed them to the safe-area tokens.
+  useEffect(() => installSafeAreaInsets(), [])
 
   const closeOverlay = () => {
     setOverlay(null)

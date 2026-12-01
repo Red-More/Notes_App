@@ -27,7 +27,7 @@ interface LicensesData {
 }
 
 export default function AboutSection() {
-  const [version, setVersion] = useState('0.1.0')
+  const [version, setVersion] = useState('0.1.1')
   const [legal, setLegal] = useState<LegalDoc | null>(null)
   const [licenses, setLicenses] = useState<LicensesData | null>(null)
   const licensesFetched = useRef(false)

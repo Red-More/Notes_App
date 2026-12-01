@@ -1,0 +1,169 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke }))
+
+import { insetCssPx, installSafeAreaInsets } from './safeArea'
+
+const TOKEN = '--safe-bottom-native'
+
+type Harness = {
+  props: Map<string, string>
+  poll: () => void
+  cleared: () => number
+  emit: (type: string) => void
+}
+
+/** Minimal DOM stand-in: the module touches one style property, three listeners, one timer. */
+function harness(): Harness {
+  const props = new Map<string, string>()
+  const listeners = new Map<string, (event: Event) => void>()
+  let poll: (() => void) | undefined
+  let cleared = 0
+  vi.stubGlobal('window', {
+    devicePixelRatio: 2,
+    addEventListener: (type: string, listener: (event: Event) => void) => {
+      listeners.set(type, listener)
+    },
+    removeEventListener: (type: string) => {
+      listeners.delete(type)
+    },
+    setInterval: (fn: () => void) => {
+      poll = fn
+      return 1
+    },
+    clearInterval: () => {
+      cleared += 1
+    },
+  })
+  vi.stubGlobal('document', {
+    hidden: false,
+    documentElement: {
+      style: {
+        setProperty: (name: string, value: string) => {
+          props.set(name, value)
+        },
+        removeProperty: (name: string) => {
+          props.delete(name)
+        },
+      },
+    },
+    addEventListener: (type: string, listener: (event: Event) => void) => {
+      listeners.set(type, listener)
+    },
+    removeEventListener: (type: string) => {
+      listeners.delete(type)
+    },
+  })
+  return {
+    props,
+    poll: () => poll?.(),
+    cleared: () => cleared,
+    emit: (type) => listeners.get(type)?.({} as Event),
+  }
+}
+
+/** Let the pending `invoke` promise settle. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+beforeEach(() => {
+  invoke.mockReset()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('native system-bar inset conversion', () => {
+  it('converts physical pixels to CSS pixels', () => {
+    expect(insetCssPx(72, 3)).toBe(24)
+    expect(insetCssPx(96, 2)).toBe(48)
+  })
+
+  it('treats a missing or unusable value as no inset', () => {
+    expect(insetCssPx(undefined, 3)).toBe(0)
+    expect(insetCssPx(null, 3)).toBe(0)
+    expect(insetCssPx('72', 3)).toBe(0)
+    expect(insetCssPx(-24, 3)).toBe(0)
+    expect(insetCssPx(Number.NaN, 3)).toBe(0)
+  })
+
+  it('falls back to a 1:1 ratio when the device pixel ratio is unusable', () => {
+    expect(insetCssPx(24, 0)).toBe(24)
+    expect(insetCssPx(24, Number.NaN)).toBe(24)
+  })
+})
+
+describe('native system-bar inset bridge', () => {
+  it('publishes the inset read on mount', async () => {
+    const { props } = harness()
+    invoke.mockResolvedValue({ bottom: 72 })
+    const uninstall = installSafeAreaInsets()
+    await flush()
+    expect(invoke).toHaveBeenCalledWith('safe_area_insets')
+    expect(props.get(TOKEN)).toBe('36px')
+    uninstall()
+  })
+
+  it('follows a system-bar change picked up by the poll', async () => {
+    const { props, poll } = harness()
+    invoke.mockResolvedValue({ bottom: 72 })
+    const uninstall = installSafeAreaInsets()
+    await flush()
+    invoke.mockResolvedValue({ bottom: 96 })
+    poll()
+    await flush()
+    expect(props.get(TOKEN)).toBe('48px')
+    uninstall()
+  })
+
+  it('re-reads when the viewport or visibility changes', async () => {
+    const { props, emit } = harness()
+    invoke.mockResolvedValue({ bottom: 48 })
+    const uninstall = installSafeAreaInsets()
+    await flush()
+    invoke.mockResolvedValue({ bottom: 0 })
+    emit('orientationchange')
+    await flush()
+    expect(props.get(TOKEN)).toBe('0px')
+    uninstall()
+  })
+
+  it('keeps the last value while the native side cannot measure', async () => {
+    const { props, poll } = harness()
+    invoke.mockResolvedValue({ bottom: 72 })
+    const uninstall = installSafeAreaInsets()
+    await flush()
+    invoke.mockResolvedValue(null)
+    poll()
+    await flush()
+    expect(props.get(TOKEN)).toBe('36px')
+    uninstall()
+  })
+
+  it('keeps the layout alive and reports a missing command once', async () => {
+    const { props, poll } = harness()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    invoke.mockRejectedValue(new Error('not a Tauri window'))
+    const uninstall = installSafeAreaInsets()
+    await flush()
+    expect(props.has(TOKEN)).toBe(false)
+    poll()
+    await flush()
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+    uninstall()
+  })
+
+  it('removes the token and stops polling on teardown', async () => {
+    const { props, poll, cleared } = harness()
+    invoke.mockResolvedValue({ bottom: 72 })
+    installSafeAreaInsets()()
+    expect(cleared()).toBe(1)
+    expect(props.has(TOKEN)).toBe(false)
+    invoke.mockClear()
+    poll()
+    await flush()
+    expect(invoke).not.toHaveBeenCalled()
+  })
+})

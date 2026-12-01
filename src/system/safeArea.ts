@@ -1,0 +1,83 @@
+/**
+ * Android system-bar insets bridge.
+ *
+ * An edge-to-edge WebView neither shrinks its viewport for the system bars nor
+ * reports `env(safe-area-inset-*)`, so the bottom navigation bar / gesture
+ * handle would cover the tab bar. The Rust command `safe_area_insets` reads
+ * `WindowInsets` natively; this module turns the physical pixels into CSS px
+ * and publishes them as `--safe-bottom-native`, which the CSS tokens merge
+ * with `env()`.
+ *
+ * The value is polled rather than pushed: observing inset changes from Rust
+ * would need a Java `WindowInsets` callback object. Viewport/visibility
+ * changes re-query immediately and a low-frequency timer covers the rest
+ * (navigation bar hidden or shown in immersive mode, 3-button ↔ gesture
+ * switch, rotation, split screen). Non-Android builds answer `null`, so the
+ * token keeps its `0px` default and the desktop layout is untouched.
+ */
+
+import { invoke } from '@tauri-apps/api/core'
+
+const SAFE_BOTTOM_NATIVE = '--safe-bottom-native'
+/** Enough to follow a system change without touching the DOM when it doesn't. */
+const POLL_MS = 1000
+
+type NativeInsets = { bottom: number }
+
+/** Native physical pixels -> CSS pixels; unusable values mean "no inset". */
+export function insetCssPx(px: unknown, devicePixelRatio: number): number {
+  if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return 0
+  const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
+  return Math.round(px / ratio)
+}
+
+export function installSafeAreaInsets(): () => void {
+  const root = document.documentElement
+  let applied = -1
+  let disposed = false
+  let inFlight = false
+  let reported = false
+
+  const apply = (bottomPx: unknown) => {
+    const cssPx = insetCssPx(bottomPx, window.devicePixelRatio)
+    if (cssPx === applied) return
+    applied = cssPx
+    root.style.setProperty(SAFE_BOTTOM_NATIVE, `${cssPx}px`)
+  }
+
+  const refresh = async () => {
+    if (disposed || inFlight || document.hidden) return
+    inFlight = true
+    try {
+      const insets = await invoke<NativeInsets | null>('safe_area_insets')
+      // `null` means the native side cannot measure yet: keep the last value
+      // instead of collapsing the tab bar onto the system bar.
+      if (insets) apply(insets.bottom)
+    } catch (error) {
+      // Browser preview, or the command is missing: the layout stays as it is.
+      // Report once, so a broken bridge shows up instead of being swallowed.
+      if (!reported) {
+        reported = true
+        console.warn('[safe-area] insets unavailable:', error)
+      }
+    } finally {
+      inFlight = false
+    }
+  }
+
+  const timer = window.setInterval(refresh, POLL_MS)
+  window.addEventListener('resize', refresh)
+  window.addEventListener('orientationchange', refresh)
+  document.addEventListener('visibilitychange', refresh)
+  void refresh()
+
+  return () => {
+    disposed = true
+    window.clearInterval(timer)
+    window.removeEventListener('resize', refresh)
+    window.removeEventListener('orientationchange', refresh)
+    document.removeEventListener('visibilitychange', refresh)
+    root.style.removeProperty(SAFE_BOTTOM_NATIVE)
+    applied = -1
+  }
+}

@@ -12,6 +12,7 @@ pub mod export;
 pub mod folder;
 pub mod fs;
 pub mod mcp;
+pub mod safe_area;
 pub mod search;
 pub mod skill;
 pub mod version;
