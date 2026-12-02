@@ -54,7 +54,13 @@ import {
   type ContactTagGroup,
 } from './contacts/contactBody'
 import { localStamp, newTodoId, todayLocal } from './todos/todoFile'
-import { TodoStore, type TodoDoc, type TodoPort } from './todos/todoStore'
+import {
+  TodoStore,
+  type TodoDoc,
+  type TodoInput,
+  type TodoPatch,
+  type TodoPort,
+} from './todos/todoStore'
 
 /** Legacy note list ordering, now implemented by the generic doc layer. */
 export type NoteSort = 'updated' | 'created' | 'title'
@@ -609,27 +615,17 @@ export const api = {
    */
   listTodos: (search?: string, options?: { migrate?: boolean }) =>
     todoStore.list(search, options),
-  createTodo: (params: {
-    title: string
-    dueDate?: string | null
-    remindAt?: string | null
-    repeat?: string
-  }) => todoStore.create(params),
-  updateTodo: (
-    todo: Todo,
-    patch: {
-      title?: string
-      dueDate?: string | null
-      remindAt?: string | null
-      repeat?: string
-    },
-  ) => todoStore.update(todo, patch),
+  createTodo: (params: TodoInput) => todoStore.create(params),
+  /**
+   * Edit a todo. Passing `dueDate` / `remindAt` values that differ from the
+   * stored ones also relocates the entry (see `TodoStore.update`); `date` pins
+   * the destination day by hand.
+   */
+  updateTodo: (todo: Todo, patch: TodoPatch) => todoStore.update(todo, patch),
   toggleTodo: (todo: Todo) => todoStore.toggle(todo),
   /** Pin/unpin one todo; pinned entries sort above the rest. */
   setTodoPinned: (todo: Todo, pinned: boolean) => todoStore.setPinned(todo, pinned),
   deleteTodo: (todo: Todo) => todoStore.remove(todo),
-  /** Move a todo to another day file, keeping its id (deadline/reminder never move it). */
-  moveTodoDate: (todo: Todo, date: string) => todoStore.moveToDate(todo, date),
 
 
 

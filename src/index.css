@@ -4570,7 +4570,9 @@ body.split-resizing {
   padding: 7px 12px;
   font-size: 0.75rem;
   cursor: pointer;
-  max-width: 60%;
+  /* Both rows share one width so the reminder and the deadline capsule line up
+     on both edges instead of ending wherever their text happens to stop. */
+  width: var(--pill-w, 100%);
   min-width: 0;
 }
 
@@ -4592,6 +4594,8 @@ body.split-resizing {
   gap: 6px;
   min-width: 0;
   flex: 1;
+  /* 胶囊长度：可用宽度的 5/7。两条共用同一比例，左右缘才对得齐。 */
+  --pill-w: calc(100% * 5 / 7);
 }
 
 .todo-quick-time.due.set {
@@ -4649,6 +4653,87 @@ body.split-resizing {
 
 .todo-quick-date.changed {
   color: var(--accent);
+}
+
+/* ===== Clearing a filled reminder / deadline =====
+   Two styles, chosen in 设置 › 通用. Both put the delete icon INSIDE the
+   capsule's own outline — no separate circle beside the pill, nothing sticking
+   out of it — and both pills fill the row, so the two capsules stay aligned on
+   both edges. An unset field renders the bare chip only, exactly as before. */
+.todo-quick-time.clearable {
+  padding-right: 36px;
+}
+
+.todo-quick-timerow {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  width: var(--pill-w);
+}
+
+/* The wrapper carries the length; the capsule inside fills it. */
+.todo-quick-timerow .todo-quick-time,
+.todo-quick-swipe .todo-quick-time {
+  width: 100%;
+}
+
+.todo-quick-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  border: none;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.todo-quick-clear:active {
+  color: var(--danger);
+}
+
+/* inline: the icon lives in the pill's right end, inside its border. */
+.todo-quick-timerow .todo-quick-clear {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  bottom: 2px;
+}
+
+/* swipe: the shell is the capsule. Its outline stays put and only the chip
+   inside slides, so the revealed icon is always within that outline. */
+.todo-quick-swipe {
+  position: relative;
+  width: var(--pill-w);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  touch-action: pan-y;
+}
+
+.todo-quick-swipe-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  background: var(--surface-2);
+}
+
+.todo-quick-swipe .todo-quick-time {
+  border: none;
+  border-radius: 0;
+  background: none;
+}
+
+/* 40px matches CLEAR_W in TodoEditor. */
+.todo-quick-swipe .todo-quick-clear {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 0;
+  width: 40px;
+  color: var(--danger);
 }
 
 /* ============ Wheel reminder picker ============ */

@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_APP_PREFS, FONT_FINE_RANGE, parseAppPrefs } from './appPrefs'
+import {
+  DEFAULT_APP_PREFS,
+  FONT_FINE_RANGE,
+  parseAppPrefs,
+  type TodoDateStrategy,
+} from './appPrefs'
 
 const STORAGE_KEY = 'notes:app-prefs'
 
@@ -78,6 +83,32 @@ describe('font scale preferences', () => {
   })
 })
 
+describe('todo time preferences', () => {
+  it('defaults to the automatic attribution and the inline clear button', () => {
+    expect(DEFAULT_APP_PREFS.todoDateStrategy).toBe('auto')
+    expect(DEFAULT_APP_PREFS.timeClearStyle).toBe('inline')
+    expect(parseAppPrefs(null)).toMatchObject({
+      todoDateStrategy: 'auto',
+      timeClearStyle: 'inline',
+    })
+  })
+
+  it('accepts every documented choice and rejects unknown ones', () => {
+    expect(parseAppPrefs('{"todoDateStrategy":"due"}').todoDateStrategy).toBe('due')
+    expect(parseAppPrefs('{"todoDateStrategy":"remind"}').todoDateStrategy).toBe('remind')
+    expect(parseAppPrefs('{"todoDateStrategy":"creation"}').todoDateStrategy).toBe('creation')
+    expect(parseAppPrefs('{"todoDateStrategy":"updated"}').todoDateStrategy).toBe('auto')
+    expect(parseAppPrefs('{"timeClearStyle":"swipe"}').timeClearStyle).toBe('swipe')
+    expect(parseAppPrefs('{"timeClearStyle":"long-press"}').timeClearStyle).toBe('inline')
+  })
+
+  it('keeps the two choices independent when one of them is bad', () => {
+    expect(
+      parseAppPrefs('{"todoDateStrategy":"nope","timeClearStyle":"swipe"}'),
+    ).toMatchObject({ todoDateStrategy: 'auto', timeClearStyle: 'swipe' })
+  })
+})
+
 describe('reminder preference persistence', () => {
   beforeEach(() => {
     vi.resetModules()
@@ -125,5 +156,30 @@ describe('reminder preference persistence', () => {
     expect(store.getAppPrefs().fontFine).toBe(3)
     store.setAppPrefs({ fontFine: 99 })
     expect(store.getAppPrefs().fontFine).toBe(FONT_FINE_RANGE)
+  })
+
+  it('persists the todo time choices and ignores an unknown patch value', async () => {
+    const storage = fakeStorage()
+    vi.stubGlobal('localStorage', storage)
+    vi.stubGlobal('document', {
+      documentElement: { style: { setProperty: vi.fn() }, dataset: {} },
+    })
+    const store = await import('./appPrefs')
+
+    store.setAppPrefs({ timeClearStyle: 'swipe' })
+    expect(store.getAppPrefs().timeClearStyle).toBe('swipe')
+
+    // An unknown strategy must not reset the stored clear style.
+    store.setAppPrefs({ todoDateStrategy: 'whatever' as unknown as TodoDateStrategy })
+    expect(store.getAppPrefs()).toMatchObject({
+      todoDateStrategy: 'auto',
+      timeClearStyle: 'swipe',
+    })
+
+    store.setAppPrefs({ todoDateStrategy: 'due' })
+    expect(JSON.parse(storage.getItem(STORAGE_KEY) ?? '{}')).toMatchObject({
+      todoDateStrategy: 'due',
+      timeClearStyle: 'swipe',
+    })
   })
 })

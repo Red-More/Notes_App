@@ -3,11 +3,23 @@ import {
   isReminderSoundId,
   type ReminderSoundId,
 } from './reminders/ringtones'
+import type { TodoDateStrategy } from './todos/todoStore'
 
 export type FontScale = 's' | 'm' | 'l' | 'xl'
 
 /** Top-level modules that can be chosen as the launch page. */
 export type StartTab = 'chat' | 'notes' | 'todos' | 'diary' | 'contacts'
+
+/**
+ * Which time field decides the day file a new todo is written into. An
+ * explicitly picked 归属日期 always beats the strategy. The union itself lives
+ * with the todo model (`todos/todoStore`) so the stored value and the rule
+ * that reads it cannot drift apart.
+ */
+export type { TodoDateStrategy }
+
+/** How a filled reminder / deadline reveals its clear control. */
+export type TimeClearStyle = 'inline' | 'swipe'
 
 export const START_TAB_OPTIONS: Array<{ key: StartTab; label: string }> = [
   { key: 'notes', label: '笔记' },
@@ -40,9 +52,30 @@ export interface AppPrefs {
    * 只有用户主动打开才用红点提醒。
    */
   markMissedDiary: boolean
+  /** 新建待办的归属日期默认跟着哪个时间字段。 */
+  todoDateStrategy: TodoDateStrategy
+  /** 已设置的提醒/截止时间用什么方式清除。 */
+  timeClearStyle: TimeClearStyle
 }
 
 export const MAX_DISPLAY_NAME_LENGTH = 24
+
+/**
+ * 归属日期策略。`auto` 按「截止 > 提醒 > 创建」逐级取值，是产品默认；
+ * 其余三项把某个字段钉死，缺该字段时回落到创建日期。
+ */
+export const TODO_DATE_STRATEGY_OPTIONS: Array<{ key: TodoDateStrategy; label: string }> = [
+  { key: 'auto', label: '自动' },
+  { key: 'due', label: '截止日期' },
+  { key: 'remind', label: '提醒日期' },
+  { key: 'creation', label: '创建日期' },
+]
+
+/** `inline` 直接暴露清除图标；`swipe` 在时间按钮上左滑才出现。 */
+export const TIME_CLEAR_STYLE_OPTIONS: Array<{ key: TimeClearStyle; label: string }> = [
+  { key: 'inline', label: '右侧图标' },
+  { key: 'swipe', label: '左滑显示' },
+]
 
 /**
  * Tier ratios keep a visible gap (~10-12%) between neighbours, so every chip
@@ -74,6 +107,8 @@ export const DEFAULT_APP_PREFS: AppPrefs = {
   fontScale: 'm',
   fontFine: 0,
   markMissedDiary: false,
+  todoDateStrategy: 'auto',
+  timeClearStyle: 'inline',
 }
 
 const STORAGE_KEY = 'notes:app-prefs'
@@ -90,6 +125,14 @@ function isFontScale(value: unknown): value is FontScale {
 
 function isStartTab(value: unknown): value is StartTab {
   return START_TAB_OPTIONS.some((option) => option.key === value)
+}
+
+function isTodoDateStrategy(value: unknown): value is TodoDateStrategy {
+  return TODO_DATE_STRATEGY_OPTIONS.some((option) => option.key === value)
+}
+
+function isTimeClearStyle(value: unknown): value is TimeClearStyle {
+  return TIME_CLEAR_STYLE_OPTIONS.some((option) => option.key === value)
 }
 
 /** Accept current tier keys and migrate the three legacy names in place. */
@@ -138,6 +181,12 @@ export function parseAppPrefs(raw: string | null): AppPrefs {
       typeof record.markMissedDiary === 'boolean'
         ? record.markMissedDiary
         : DEFAULT_APP_PREFS.markMissedDiary,
+    todoDateStrategy: isTodoDateStrategy(record.todoDateStrategy)
+      ? record.todoDateStrategy
+      : DEFAULT_APP_PREFS.todoDateStrategy,
+    timeClearStyle: isTimeClearStyle(record.timeClearStyle)
+      ? record.timeClearStyle
+      : DEFAULT_APP_PREFS.timeClearStyle,
   }
 }
 
@@ -188,6 +237,12 @@ export function setAppPrefs(patch: Partial<AppPrefs>): AppPrefs {
     fontFine:
       typeof patch.fontFine === 'number' ? sanitizeFontFine(patch.fontFine) : current.fontFine,
     markMissedDiary: patch.markMissedDiary ?? current.markMissedDiary,
+    todoDateStrategy: isTodoDateStrategy(patch.todoDateStrategy)
+      ? patch.todoDateStrategy
+      : current.todoDateStrategy,
+    timeClearStyle: isTimeClearStyle(patch.timeClearStyle)
+      ? patch.timeClearStyle
+      : current.timeClearStyle,
   }
   cached = next
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next))

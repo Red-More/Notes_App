@@ -25,12 +25,12 @@ interface Props {
   /**
    * What the value means. A reminder notifies and can repeat; a deadline is a
    * plain timestamp that only drives the "已过期" badge, so it gets no repeat
-   * row and can be cleared.
+   * row. Both can be cleared.
    */
   variant?: 'remind' | 'due'
   /** Resolves the picked local datetime and repeat interval. */
   onConfirm: (value: string, repeat: RepeatValue) => void
-  /** Only offered in `due` mode: clears the value instead of picking one. */
+  /** Clears the value instead of picking one; rendered whenever it is passed. */
   onClear?: () => void
   onCancel: () => void
 }
@@ -151,8 +151,8 @@ function WheelColumn({
  * variables. Resolves to a local `YYYY-MM-DDTHH:mm` string.
  *
  * Used for both the reminder and the deadline: the wheels are identical, but a
- * deadline has no repeat and can be cleared, so those controls only render in
- * the matching variant.
+ * deadline never repeats, so only that row is variant-dependent (the clear
+ * button follows whatever the caller passes in `onClear`).
  */
 export default function ReminderPicker({
   initial,

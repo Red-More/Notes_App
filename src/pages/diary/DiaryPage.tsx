@@ -17,6 +17,18 @@ import TodoEditor from '../../components/TodoEditor'
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 
+/**
+ * The instant a todo "lands on": deadline, else reminder, else its day file.
+ *
+ * Deadline and reminder stay independent values and neither one moves the
+ * entry, so a pure task (no deadline, no reminder) still belongs to a day
+ * through 归属日期 — otherwise it would vanish from every diary page while
+ * existing in a day file.
+ */
+function anchorStamp(t: Todo): string {
+  return t.dueDate ?? t.remindAt ?? t.date ?? ''
+}
+
 interface Props {
   isActive: boolean
   version: number
@@ -86,10 +98,9 @@ export default function DiaryPage({ isActive, version, onOpenSettings, onOpenDia
 
   /** Todos scheduled on the selected day, sorted by time. Deadline wins. */
   const dayTodos = useMemo(() => {
-    const when = (t: Todo) => t.dueDate ?? t.remindAt ?? ''
     return todos
-      .filter((t) => when(t).slice(0, 10) === selectedDate)
-      .sort((a, b) => when(a).localeCompare(when(b)))
+      .filter((t) => anchorStamp(t).slice(0, 10) === selectedDate)
+      .sort((a, b) => anchorStamp(a).localeCompare(anchorStamp(b)))
   }, [todos, selectedDate])
 
   /**
@@ -100,7 +111,7 @@ export default function DiaryPage({ isActive, version, onOpenSettings, onOpenDia
     const dates = new Set<string>()
     for (const todo of todos) {
       if (todo.isCompleted === 1) continue
-      const day = (todo.dueDate ?? todo.remindAt ?? '').slice(0, 10)
+      const day = anchorStamp(todo).slice(0, 10)
       if (day) dates.add(day)
     }
     return dates
@@ -291,7 +302,7 @@ export default function DiaryPage({ isActive, version, onOpenSettings, onOpenDia
                 onClick={() => setCreateTodoOpen(true)}
               >
                 <div className="todo-main">
-                  <div className="todo-title add-hint">+ 当日待办（设置提醒时间后归入此日）</div>
+                  <div className="todo-title add-hint">+ 当日待办（归属 {dayLabel}）</div>
                 </div>
               </div>
             )}
@@ -314,7 +325,9 @@ export default function DiaryPage({ isActive, version, onOpenSettings, onOpenDia
       {createTodoOpen && (
         <TodoEditor
           todo={null}
-          initialRemind={`${selectedDate}T09:00`}
+          // 归属日期就是日历上选中的这天；提醒与截止时间留给用户自己设，
+          // 纯任务型待办不该被塞一个默认的 09:00 通知。
+          initialDate={selectedDate}
           onClose={() => setCreateTodoOpen(false)}
           onSaved={load}
         />

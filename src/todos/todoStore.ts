@@ -64,6 +64,15 @@ export interface TodoPort {
   newId(): string
 }
 
+/**
+ * Which time field decides the day file a new todo is written into.
+ *
+ * `auto` walks 截止 → 提醒 → 创建; the other three pin one field and fall back
+ * to the creation date when it is empty. An explicitly picked date always
+ * beats the strategy (see `resolveAttributionDate`).
+ */
+export type TodoDateStrategy = 'auto' | 'creation' | 'due' | 'remind'
+
 export interface TodoInput {
   title: string
   /** Deadline; does not notify. */
@@ -71,6 +80,10 @@ export interface TodoInput {
   /** Reminder time; the only value that triggers a notification. */
   remindAt?: string | null
   repeat?: string
+  /** 归属日期 picked by hand (`YYYY-MM-DD`); wins over `strategy`. */
+  date?: string | null
+  /** Fallback rule when `date` is absent. Defaults to `auto`. */
+  strategy?: TodoDateStrategy
 }
 
 export interface TodoPatch {
@@ -78,6 +91,10 @@ export interface TodoPatch {
   dueDate?: string | null
   remindAt?: string | null
   repeat?: string
+  /** 归属日期 picked by hand for this save; beats the strategy. */
+  date?: string | null
+  /** Rule that decides the day file when `date` was not picked by hand. */
+  strategy?: TodoDateStrategy
 }
 
 export interface TodoListOptions {
@@ -88,6 +105,45 @@ export interface TodoListOptions {
 function fieldString(fields: Record<string, unknown>, key: string): string {
   const value = fields[key]
   return typeof value === 'string' ? value.trim() : ''
+}
+
+/** Calendar day (`YYYY-MM-DD`) a `YYYY-MM-DDTHH:mm[:ss]` stamp points at. */
+export function dayOf(stamp: string | null | undefined): string {
+  if (!stamp) return ''
+  return /^\d{4}-\d{2}-\d{2}/.test(stamp.slice(0, 10)) ? stamp.slice(0, 10) : ''
+}
+
+/**
+ * Resolve the day file a todo belongs to.
+ *
+ * Deadline, reminder and attribution are three independent values, so a pure
+ * task (no deadline, no reminder) still has to land somewhere: every branch
+ * ends on `today`.
+ */
+export function resolveAttributionDate(
+  input: {
+    dueDate?: string | null
+    remindAt?: string | null
+    date?: string | null
+    strategy?: TodoDateStrategy
+  },
+  today: string,
+): string {
+  const explicit = dayOf(input.date)
+  if (explicit) return explicit
+  const due = dayOf(input.dueDate)
+  const remind = dayOf(input.remindAt)
+  switch (input.strategy ?? 'auto') {
+    case 'due':
+      return due || today
+    case 'remind':
+      return remind || today
+    case 'creation':
+      return today
+    case 'auto':
+    default:
+      return due || remind || today
+  }
 }
 
 function toTodo(doc: TodoDoc, date: string, entry: TodoEntry): Todo {
@@ -185,7 +241,7 @@ export class TodoStore {
     )
   }
 
-  /** Add one todo to today's file, creating the file when it is the first. */
+  /** Add one todo to its attributed day file, creating the file when it is the first. */
   async create(input: TodoInput): Promise<Todo> {
     const title = input.title.trim()
     if (!title) throw new Error('请输入待办内容')
@@ -202,24 +258,54 @@ export class TodoStore {
       repeat: input.repeat || 'none',
       extra: [],
     }
-    const date = this.port.today()
+    const date = resolveAttributionDate(input, this.port.today())
     const doc = await this.apply(date, (entries) => {
       if (!entries.some((item) => item.id === entry.id)) entries.push(entry)
     })
     return toTodo(doc, date, entry)
   }
 
-  /** Update title, deadline, reminder or repeat. Never moves the entry's day. */
+  /**
+   * Update title, deadline, reminder or repeat — and follow 归属日期.
+   *
+   * Moving a deadline or a reminder relocates the entry to the day file the same
+   * rule picked at creation, so the file keeps describing the day the todo
+   * belongs to; a `date` picked by hand beats that. Renaming and repeat edits
+   * never move anything, and an entry whose times all got cleared stays exactly
+   * where it is — the fallback tier of the chain is the entry's own day file
+   * rather than today, so editing an old todo cannot teleport it.
+   */
   async update(todo: Todo, patch: TodoPatch): Promise<void> {
     const now = this.port.now()
-    await this.apply(todo.date, (entries) => {
-      const entry = this.requireEntry(entries, todo)
+    const edit = (entry: TodoEntry) => {
       if (patch.title != null) entry.title = patch.title.trim() || entry.title
       if (patch.dueDate !== undefined) entry.due = patch.dueDate
       if (patch.remindAt !== undefined) entry.remind = patch.remindAt
       if (patch.repeat !== undefined) entry.repeat = patch.repeat || 'none'
       entry.updated = now
-    })
+    }
+    const editInPlace = () => this.apply(todo.date, (entries) => edit(this.requireEntry(entries, todo)))
+
+    const nextDue = patch.dueDate !== undefined ? patch.dueDate : todo.dueDate
+    const nextRemind = patch.remindAt !== undefined ? patch.remindAt : todo.remindAt
+    const resettle =
+      dayOf(patch.date) !== '' || nextDue !== todo.dueDate || nextRemind !== todo.remindAt
+    if (!resettle) {
+      await editInPlace()
+      return
+    }
+    const target = resolveAttributionDate(
+      { date: patch.date, dueDate: nextDue, remindAt: nextRemind, strategy: patch.strategy },
+      // The "creation date" tier of the chain is the entry's own day, not
+      // today: clearing a deadline must not teleport an old todo into the
+      // present, and the poller rolls a reminder forward on any day.
+      todo.date || this.port.today(),
+    )
+    if (target === todo.date) {
+      await editInPlace()
+      return
+    }
+    await this.moveToDate(todo, target, edit)
   }
 
   /** Flip one entry's checkbox. */
@@ -268,17 +354,28 @@ export class TodoStore {
   /**
    * Move one entry to another day file, keeping its id and creation time.
    *
-   * The explicit "belongs to another day" action; changing the due date does not
-   * move anything.
+   * `update` uses this whenever a deadline or reminder moved, passing the field
+   * edits as `mutate` so a relocation stays a single destination-first write.
    */
-  async moveToDate(todo: Todo, date: string): Promise<void> {
-    if (date === todo.date) return
+  async moveToDate(
+    todo: Todo,
+    date: string,
+    mutate?: (entry: TodoEntry) => void,
+  ): Promise<void> {
+    if (date === todo.date) {
+      // Same day: the edits still have to land, and nothing may be dropped.
+      if (mutate) {
+        await this.apply(todo.date, (entries) => mutate(this.requireEntry(entries, todo)))
+      }
+      return
+    }
     const docs = await this.port.listDocuments()
     const source = docs.find((item) => item.path === todoDocPath(todo.date))
     if (!source) throw new Error('待办已不存在，请刷新')
     const entries = parseTodoEntries(source.content, todo.date)
     const entry = entries.find((item) => item.id === todo.id)
     if (!entry) throw new Error('待办已不存在，请刷新')
+    if (mutate) mutate(entry)
 
     // Destination first: if this fails the entry is still in its old file.
     await this.apply(date, (target) => {

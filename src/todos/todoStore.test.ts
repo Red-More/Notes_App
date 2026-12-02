@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { legacyTodoId, parseTodoEntries, todoDocPath } from './todoFile'
-import { TodoStore, type TodoDoc, type TodoPort } from './todoStore'
+import {
+  dayOf,
+  resolveAttributionDate,
+  TodoStore,
+  type TodoDoc,
+  type TodoPort,
+} from './todoStore'
 
 interface Fake {
   store: TodoStore
@@ -145,19 +151,72 @@ describe('item identity', () => {
     expect(list.find((todo) => todo.id === second.id)?.isCompleted).toBe(0)
   })
 
-  it('edits title and due time without moving the entry', async () => {
+  it('relocates the entry to the new deadline day, keeping id and creation time', async () => {
     const fake = makeFake()
     const todo = await fake.store.create({ title: '一' })
     fake.advance('2026-11-18', '2026-11-18T08:00:00')
 
     await fake.store.update(todo, { title: '一（改名）', dueDate: '2026-11-20T10:00' })
 
-    // Changing the deadline never moves the item to another day file.
-    expect(fake.docs).toHaveLength(1)
+    // 截止决定归属日期：条目搬到 11-20 的文件，空掉的 11-17 容器随之消失。
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-11-20')])
     const [updated] = await fake.store.list()
     expect(updated?.title).toBe('一（改名）')
     expect(updated?.dueDate).toBe('2026-11-20T10:00')
+    expect(updated?.date).toBe('2026-11-20')
+    expect(updated?.id).toBe(todo.id)
+    expect(updated?.createdAt).toBe('2026-11-17T09:00:00')
+  })
+
+  it('keeps the entry in place when only the title or the repeat changes', async () => {
+    const fake = makeFake()
+    const todo = await fake.store.create({ title: '一', dueDate: '2026-11-20T10:00' })
+
+    await fake.store.update(todo, { title: '一（改名）', repeat: 'weekly' })
+
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-11-20')])
+    const [updated] = await fake.store.list()
+    expect(updated?.date).toBe('2026-11-20')
+    expect(updated?.repeat).toBe('weekly')
+  })
+
+  it('leaves the entry in place when every time value is cleared', async () => {
+    const fake = makeFake()
+    const todo = await fake.store.create({ title: '一', dueDate: '2026-11-20T10:00' })
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-11-20')])
+    fake.advance('2026-11-25', '2026-11-25T09:00:00')
+
+    await fake.store.update(todo, { dueDate: null })
+
+    // 兜底档是条目自己的那天，不是"今天"：清掉截止不该把它瞬移走。
+    const [cleared] = await fake.store.list()
+    expect(cleared?.date).toBe('2026-11-20')
+    expect(cleared?.dueDate).toBeNull()
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-11-20')])
+  })
+
+  it('honours the strategy when editing: 创建日期 never relocates an entry', async () => {
+    const fake = makeFake()
+    const todo = await fake.store.create({ title: '一', strategy: 'creation' })
+
+    await fake.store.update(todo, { dueDate: '2026-11-20T10:00', strategy: 'creation' })
+
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-11-17')])
+    const [updated] = await fake.store.list()
     expect(updated?.date).toBe('2026-11-17')
+    expect(updated?.dueDate).toBe('2026-11-20T10:00')
+  })
+
+  it('lets a hand-picked date beat both the strategy and the deadline', async () => {
+    const fake = makeFake()
+    const todo = await fake.store.create({ title: '一', dueDate: '2026-11-20T10:00' })
+
+    await fake.store.update(todo, { date: '2026-11-30', strategy: 'auto' })
+
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-11-30')])
+    const [moved] = await fake.store.list()
+    expect(moved?.date).toBe('2026-11-30')
+    expect(moved?.dueDate).toBe('2026-11-20T10:00')
   })
 
   it('tracks the deadline and the reminder independently', async () => {
@@ -170,11 +229,16 @@ describe('item identity', () => {
     let [current] = await fake.store.list()
     expect(current?.dueDate).toBe('2026-11-20T09:00')
     expect(current?.remindAt).toBe('2026-11-17T18:00')
+    // 截止优先：条目跟着截止搬到 11-20。
+    expect(current?.date).toBe('2026-11-20')
 
-    await fake.store.update(todo, { remindAt: '2026-11-19T08:00' })
+    // 编辑后要拿新的归属日期继续（todo 现在指向已搬走的文件）。
+    await fake.store.update(current!, { remindAt: '2026-11-19T08:00' })
     ;[current] = await fake.store.list()
     expect(current?.remindAt).toBe('2026-11-19T08:00')
     expect(current?.dueDate).toBe('2026-11-20T09:00')
+    // 改提醒不把条目从截止那天搬走。
+    expect(current?.date).toBe('2026-11-20')
   })
 
   it('pins an entry and lists it first', async () => {
@@ -492,5 +556,109 @@ describe('day files with hand-written content', () => {
     expect(parseTodoEntries(dayFile(fake.docs, '2026-11-17').content)).toHaveLength(0)
     expect(dayFile(fake.docs, '2026-11-17').content).toContain('手写备注')
     expect(parseTodoEntries(dayFile(fake.docs, '2026-11-18').content)).toHaveLength(1)
+  })
+})
+
+describe('归属日期策略', () => {
+  it('cuts the day out of a stamp and rejects a malformed one', () => {
+    expect(dayOf('2026-12-01T09:30')).toBe('2026-12-01')
+    expect(dayOf('2026-12-01')).toBe('2026-12-01')
+    expect(dayOf('')).toBe('')
+    expect(dayOf(null)).toBe('')
+    expect(dayOf(undefined)).toBe('')
+    expect(dayOf('not-a-date')).toBe('')
+  })
+
+  it('auto walks 截止 > 提醒 > 创建', () => {
+    const both = { dueDate: '2026-12-25T10:00', remindAt: '2026-12-20T08:00' }
+    expect(resolveAttributionDate(both, '2026-12-01')).toBe('2026-12-25')
+    expect(resolveAttributionDate({ remindAt: '2026-12-20T08:00' }, '2026-12-01')).toBe(
+      '2026-12-20',
+    )
+    // 纯任务型待办：两个时间都没有，落在创建当天。
+    expect(resolveAttributionDate({}, '2026-12-01')).toBe('2026-12-01')
+  })
+
+  it('pins one field but still falls back to the creation date', () => {
+    const stamp = { dueDate: '2026-12-25T10:00', remindAt: '2026-12-20T08:00' }
+    expect(resolveAttributionDate({ ...stamp, strategy: 'due' }, '2026-12-01')).toBe('2026-12-25')
+    expect(resolveAttributionDate({ ...stamp, strategy: 'remind' }, '2026-12-01')).toBe(
+      '2026-12-20',
+    )
+    expect(resolveAttributionDate({ ...stamp, strategy: 'creation' }, '2026-12-01')).toBe(
+      '2026-12-01',
+    )
+    const noRemind = { dueDate: '2026-12-25T10:00' }
+    expect(resolveAttributionDate({ ...noRemind, strategy: 'remind' }, '2026-12-01')).toBe(
+      '2026-12-01',
+    )
+  })
+
+  it('lets a hand-picked date beat every strategy', () => {
+    expect(
+      resolveAttributionDate(
+        { date: '2026-11-05', dueDate: '2026-12-25T10:00', strategy: 'due' },
+        '2026-12-01',
+      ),
+    ).toBe('2026-11-05')
+    // An empty picked date means "not picked", so the strategy still applies.
+    expect(resolveAttributionDate({ date: '', dueDate: '2026-12-25T10:00' }, '2026-12-01')).toBe(
+      '2026-12-25',
+    )
+  })
+
+  it('writes a new todo into the day file its strategy resolved to', async () => {
+    const fake = makeFake()
+    await fake.store.create({
+      title: '圣诞节前交费',
+      dueDate: '2026-12-25T10:00',
+      remindAt: '2026-12-20T08:00',
+      strategy: 'auto',
+    })
+
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-12-25')])
+    const [todo] = await fake.store.list()
+    expect(todo?.date).toBe('2026-12-25')
+    expect(todo?.dueDate).toBe('2026-12-25T10:00')
+    expect(todo?.remindAt).toBe('2026-12-20T08:00')
+  })
+
+  it('keeps three same-day todos in one file when the dates come from different fields', async () => {
+    const fake = makeFake()
+    await fake.store.create({ title: '截止决定', dueDate: '2026-12-25T10:00' })
+    await fake.store.create({ title: '提醒决定', remindAt: '2026-12-25T08:00' })
+    await fake.store.create({ title: '手动决定', date: '2026-12-25' })
+
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-12-25')])
+    expect(parseTodoEntries(dayFile(fake.docs, '2026-12-25').content)).toHaveLength(3)
+  })
+
+  it('leaves a pure task in today and never invents a reminder for it', async () => {
+    const fake = makeFake()
+    const created = await fake.store.create({ title: '买本书' })
+
+    expect(created.date).toBe('2026-11-17')
+    expect(created.dueDate).toBeNull()
+    expect(created.remindAt).toBeNull()
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-11-17')])
+  })
+
+  it('moves the entry when the reminder advances, the way a repeating todo does', async () => {
+    const fake = makeFake()
+    const created = await fake.store.create({ title: '喝水', remindAt: '2026-11-17T20:00' })
+    expect(created.date).toBe('2026-11-17')
+
+    // ReminderScheduler 的推进路径：只改 remindAt。
+    fake.advance('2026-11-17', '2026-11-17T20:00:00')
+    await fake.store.update(created, {
+      title: created.title,
+      remindAt: '2026-11-18T20:00',
+      repeat: 'daily',
+    })
+
+    const [next] = await fake.store.list()
+    expect(next?.date).toBe('2026-11-18')
+    expect(next?.remindAt).toBe('2026-11-18T20:00')
+    expect(fake.docs.map((doc) => doc.path)).toEqual([todoDocPath('2026-11-18')])
   })
 })

@@ -76,7 +76,15 @@ async function checkReminders(onDue: (titles: string[], mode: RingMode) => void)
       if (t.repeat && t.repeat !== 'none') {
         const next = nextDue(t.remindAt, t.repeat)
         if (next) {
-          await api.updateTodo(t, { title: t.title, remindAt: next, repeat: t.repeat })
+          // Rolling the reminder forward also decides the day file, so it has to
+          // use the same strategy the editor does — otherwise the default chain
+          // here would override a 创建日期 policy.
+          await api.updateTodo(t, {
+            title: t.title,
+            remindAt: next,
+            repeat: t.repeat,
+            strategy: getAppPrefs().todoDateStrategy,
+          })
         }
       }
     }
