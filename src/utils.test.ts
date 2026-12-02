@@ -14,6 +14,7 @@ import {
   parseDbTime,
   safeFileName,
   shortTime,
+  visibleViewportBottom,
 } from './utils'
 
 describe('computeKbInset', () => {
@@ -37,6 +38,31 @@ describe('computeKbInset', () => {
 
   it('键盘收起后恢复为 0', () => {
     expect(computeKbInset(844, 844, 844, 0, true)).toBe(0)
+  })
+})
+
+describe('visibleViewportBottom', () => {
+  it('无键盘时可占到底边', () => {
+    expect(visibleViewportBottom(844, 844, 0, 0)).toBe(844)
+  })
+
+  it('adjustResize：布局视口已收缩，可视底边就是 innerHeight', () => {
+    // 键盘把布局视口压到 600，vv 同步；此时不能再减一次 inset
+    expect(visibleViewportBottom(600, 600, 0, 0)).toBe(600)
+  })
+
+  it('overlay（iOS）：可视视口自身收缩', () => {
+    expect(visibleViewportBottom(844, 544, 0, 0)).toBe(544)
+    expect(visibleViewportBottom(844, 500, 44, 0)).toBe(544)
+  })
+
+  it('Android edge-to-edge：两个视口都不动，只有原生 IME inset 知道键盘在哪', () => {
+    expect(visibleViewportBottom(844, 844, 0, 300)).toBe(544)
+  })
+
+  it('取三者中最靠上的一个，且不会出现负值', () => {
+    expect(visibleViewportBottom(844, 600, 0, 500)).toBe(344)
+    expect(visibleViewportBottom(844, 844, 0, 900)).toBe(0)
   })
 })
 

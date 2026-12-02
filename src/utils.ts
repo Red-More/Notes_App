@@ -34,11 +34,33 @@ export function computeKbInset(
   return Math.max(0, Math.round(tallInnerHeight - innerHeight))
 }
 
+/**
+ * Bottom edge (CSS px, layout-viewport coordinates) a popup may occupy without
+ * falling under the soft keyboard.
+ *
+ * The three keyboard models have to agree on one number:
+ * - adjustResize shrinks the layout viewport, so `innerHeight` already is the
+ *   edge and `nativeInset` stays 0;
+ * - overlay (iOS) keeps the layout viewport and shrinks the visual one, whose
+ *   bottom is `vvHeight + vvOffsetTop`;
+ * - Android edge-to-edge (adjustNothing) moves neither viewport — only the IME
+ *   inset reported by the native side knows about the keyboard.
+ * The lowest of the three candidates is where the keyboard starts.
+ */
+export function visibleViewportBottom(
+  innerHeight: number,
+  vvHeight: number,
+  vvOffsetTop: number,
+  nativeInset: number,
+): number {
+  const candidates = [innerHeight, vvHeight + vvOffsetTop, innerHeight - nativeInset]
+  return Math.max(0, Math.min(...candidates))
+}
+
 /** Parse a SQLite local datetime string ("YYYY-MM-DD HH:MM:SS"). */
 export function parseDbTime(s: string): Date {
   return new Date(s.replace(' ', 'T'))
 }
-
 /** Format a due datetime ("YYYY-MM-DDTHH:mm") as "M月d日 HH:mm"; year when needed. */
 export function formatDueLabel(s: string): string {
   const d = parseDbTime(s.replace('T', ' '))

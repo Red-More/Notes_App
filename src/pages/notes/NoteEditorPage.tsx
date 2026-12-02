@@ -20,6 +20,7 @@ import {
   fmtVersion,
   friendlyError,
   safeFileName,
+  visibleViewportBottom,
 } from '../../utils'
 import { hasAssetRefs } from '../../assets'
 import {
@@ -145,6 +146,11 @@ const QUICK_ACTIONS: Array<{ action: QuickAction; label: string }> = [
 /** Space reserved below the editor content so the quick bar never covers text. */
 const QUICK_BAR_SPACE = 60
 
+/** Breathing room between the status strip and the keyboard's top edge. */
+const TYPE_POPOVER_GAP = 10
+/** Even with the keyboard up, the list stays scrollable rather than collapsing. */
+const TYPE_POPOVER_MIN_HEIGHT = 150
+
 function hhmm(ts: number): string {
   const d = new Date(ts)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
@@ -189,6 +195,10 @@ export default function NoteEditorPage({
   const [typeMenuOpen, setTypeMenuOpen] = useState(false)
   const [customExt, setCustomExt] = useState('')
   const [typeError, setTypeError] = useState('')
+  /** Keyboard-aware geometry for the open type popover (see its layout effect). */
+  const typeBtnRef = useRef<HTMLButtonElement>(null)
+  const typePopRef = useRef<HTMLDivElement>(null)
+  const extInputRef = useRef<HTMLInputElement>(null)
   const [currentFolderId, setCurrentFolderId] = useState<number | null>(folderId)
   const [currentFolderName, setCurrentFolderName] = useState('')
   const [defaultFolderName, setDefaultFolderName] = useState('默认')
@@ -917,6 +927,47 @@ export default function NoteEditorPage({
     if (wasOpen && kbInset === 0) exitEditing()
   }, [kbInset, exitEditing])
 
+  /**
+   * Keeps an open file-type popover out of the keyboard's way.
+   *
+   * The popover hangs below the status strip with a 60vh cap, so on a phone its
+   * last row — the custom-extension input — lands under the IME and is
+   * unreachable. The cap is recomputed against the visible bottom (all three
+   * keyboard models agree via `visibleViewportBottom`) and a focused input is
+   * scrolled into the popover's own scroll box: that is the only viewport that
+   * can move it, since `.editor-body` clips absolutely positioned children and
+   * never scrolls itself. Written imperatively so the scroll below sees the new
+   * height within the same frame.
+   */
+  useLayoutEffect(() => {
+    if (!typeMenuOpen) return
+    const pop = typePopRef.current
+    const anchor = typeBtnRef.current
+    if (!pop || !anchor) return
+    const vv = window.visualViewport
+    const bottom = visibleViewportBottom(
+      window.innerHeight,
+      vv?.height ?? window.innerHeight,
+      vv?.offsetTop ?? 0,
+      nativeKbInset,
+    )
+    const space =
+      bottom -
+      anchor.getBoundingClientRect().bottom -
+      TYPE_POPOVER_GAP -
+      // The keyboard-lifted quick bar owns the strip just above the keyboard.
+      (editing ? QUICK_BAR_SPACE : 0)
+    // Keep the CSS 60vh ceiling; the keyboard can only ever make it shorter.
+    pop.style.maxHeight = `${Math.min(window.innerHeight * 0.6, Math.max(TYPE_POPOVER_MIN_HEIGHT, space))}px`
+    const extInput = extInputRef.current
+    if (extInput && document.activeElement === extInput) {
+      extInput.scrollIntoView({ block: 'nearest' })
+    }
+    // Both inset states are read live above; either one changing has to re-run
+    // this (Android reports through the native bridge, iOS through the visual
+    // viewport, adjustResize through neither but still moves `innerHeight`).
+  }, [typeMenuOpen, visualKbInset, nativeKbInset, editing])
+
   const handleBack = async () => {
     if (previewVersion) {
       setPreviewVersion(null)
@@ -1603,6 +1654,7 @@ export default function NoteEditorPage({
                 <button
                   type="button"
                   className="editor-type-btn"
+                  ref={typeBtnRef}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     setTypeMenuOpen((open) => !open)
@@ -1614,7 +1666,7 @@ export default function NoteEditorPage({
                   类型：{fileTypeLabel(fileExt)}
                 </button>
                 {typeMenuOpen && (
-                  <div className="type-popover" role="menu" aria-label="文件类型">
+                  <div className="type-popover" role="menu" aria-label="文件类型" ref={typePopRef}>
                       <div className="type-popover-title">文件类型</div>
                       {COMMON_FILE_TYPES.map((type) => (
                         <button
@@ -1641,7 +1693,9 @@ export default function NoteEditorPage({
                       <div className="type-popover-divider" />
                       <div className="type-custom">
                         <input
+                          ref={extInputRef}
                           value={customExt}
+                          onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest' })}
                           onChange={(e) => {
                             setCustomExt(e.target.value)
                             setTypeError('')
