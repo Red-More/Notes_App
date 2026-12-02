@@ -185,6 +185,7 @@ pub fn run() {
             commands::mcp::mcp_all_tools,
             commands::mcp::mcp_tool_call,
             commands::safe_area::safe_area_insets,
+            commands::lifecycle::exit_app,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

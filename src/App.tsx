@@ -6,6 +6,14 @@ import { applyTheme, getStoredTheme } from './theme'
 import { applyFontScale, getAppPrefs, subscribeAppPrefs, type StartTab } from './appPrefs'
 import { installKeyboardViewport } from './system/keyboard'
 import { installSafeAreaInsets } from './system/safeArea'
+import LegalConsentGate from './components/LegalConsentGate'
+import { LEGAL_VERSION } from './legal/documents'
+import {
+  isConsentCurrent,
+  readConsent,
+  writeConsent,
+  type ConsentRecord,
+} from './legal/consent'
 import type { FolderScope } from './types'
 import { NOTES_ROOT_SCOPE } from './types'
 import NoteListPage from './pages/notes/NoteListPage'
@@ -93,6 +101,9 @@ function findHorizontalScroller(target: Element): HTMLElement | null {
 function App() {
   const [index, setIndex] = useState(() => startTabIndex(getAppPrefs().startTab))
   const [overlay, setOverlay] = useState<Overlay | null>(null)
+  // First-launch / policy-update consent. Read eagerly so the very first render
+  // already knows whether the shell may mount.
+  const [consent, setConsent] = useState<ConsentRecord | null>(() => readConsent())
   // Bumped when the editor / folder pages close so lists reload.
   const [dataVersion, setDataVersion] = useState(0)
   // The notes scope survives overlay unmounts so the title picker, the list and
@@ -340,6 +351,18 @@ function App() {
       e.preventDefault()
       goTo(indexRef.current + 1)
     }
+  }
+
+  // Nothing else mounts before the current documents are accepted: no page, no
+  // reminder poller, no data read. A rewritten policy changes LEGAL_VERSION and
+  // sends the user back through the same gate.
+  if (!isConsentCurrent(consent, LEGAL_VERSION)) {
+    return (
+      <>
+        <LegalConsentGate onAccept={() => setConsent(writeConsent(LEGAL_VERSION))} />
+        <ToastHost />
+      </>
+    )
   }
 
   if (overlay?.kind === 'editor') {

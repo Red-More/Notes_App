@@ -3,9 +3,8 @@ import { getVersion } from '@tauri-apps/api/app'
 import { IconEye, IconInfo, IconNote } from '../../components/Icons'
 import { Modal } from '../../components/ui'
 import { renderMarkdownPreview } from '../../editor/markdown'
+import { privacySource, termsSource } from '../../legal/documents'
 import { SettingsGroup, SettingsRow } from './SettingsPrimitives'
-import privacySource from '../../../docs/PRIVACY.md?raw'
-import termsSource from '../../../docs/TERMS.md?raw'
 
 type LegalDoc = 'privacy' | 'terms' | 'licenses'
 

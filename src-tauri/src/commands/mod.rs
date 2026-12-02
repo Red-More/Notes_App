@@ -11,6 +11,7 @@ pub mod doc;
 pub mod export;
 pub mod folder;
 pub mod fs;
+pub mod lifecycle;
 pub mod mcp;
 pub mod safe_area;
 pub mod search;
