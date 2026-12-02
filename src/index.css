@@ -4032,6 +4032,23 @@ body.split-resizing {
   font-weight: 600;
 }
 
+/* Diary day heading: the full date is the fact, 「今天」 is a tag beside it and
+   the counts behind it stay quiet so the date reads first. */
+.date-tag {
+  margin: 0 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.date-facts {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
 /* ============ Calendar ============ */
 .cal-header {
   display: flex;

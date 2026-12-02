@@ -135,6 +135,14 @@ export default function DiaryPage({ isActive, version, onOpenSettings, onOpenDia
 
   const monthLabel = `${viewMonth.getFullYear()}年${viewMonth.getMonth() + 1}月`
   const dayLabel = `${Number(selectedDate.slice(5, 7))}月${Number(selectedDate.slice(8))}日`
+  /** 选中日的完整日期；「今天」只是它的一个标签，不能替它出现在标题里。 */
+  const fullDateLabel = `${Number(selectedDate.slice(0, 4))}年${Number(selectedDate.slice(5, 7))}月${Number(selectedDate.slice(8, 10))}日`
+  const isToday = selectedDate === today
+  /**
+   * 翻到别的月份也算离开今天：那时「回到今天」仍是有效动作，
+   * 只有选中日与显示月都落在今天时才收起按钮。
+   */
+  const canJumpToday = !isToday || monthStr(viewMonth) !== today.slice(0, 7)
 
   return (
     <div className="page">
@@ -155,9 +163,12 @@ export default function DiaryPage({ isActive, version, onOpenSettings, onOpenDia
           </button>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span className="cal-title">{monthLabel}</span>
-            <button type="button" className="chip" onClick={goToday}>
-              今天
-            </button>
+            {/* 已经停在今日这一月就没有可跳转的目标，按钮只在偏离今天时出现。 */}
+            {canJumpToday && (
+              <button type="button" className="chip" onClick={goToday}>
+                今天
+              </button>
+            )}
           </div>
           <button
             type="button"
@@ -206,8 +217,11 @@ export default function DiaryPage({ isActive, version, onOpenSettings, onOpenDia
 
       <div className="page-scroll" ref={scrollRef} style={{ paddingTop: 18 }}>
         <div className="section-title">
-          {selectedDate === today ? '今天' : dayLabel} · {entry ? '有日记' : '无日记'} ·{' '}
-          {dayTodos.length} 个待办
+          <span>{fullDateLabel}</span>
+          {isToday && <span className="date-tag">今天</span>}
+          <span className="date-facts">
+            · {entry ? '有日记' : '无日记'} · {dayTodos.length} 个待办
+          </span>
         </div>
         {loading ? (
           <div className="list-loading">加载中…</div>
