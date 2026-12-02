@@ -3,23 +3,13 @@
 //! Desktop browsers expose clipboard pictures as `clipboardData.files`. Mobile
 //! WebViews often strip that list and leave only an HTML fragment whose <img>
 //! carries a base64 data URL, and some IME clipboards hide the picture from the
-//! page entirely — that last case falls back to the Android shell bridge.
+//! page entirely — that last case falls back to the `clipboard_image` Rust
+//! command, which resolves the clip's `content://` URI through ContentResolver.
+
+import { invoke } from '@tauri-apps/api/core'
 
 /** `data:image/png;base64,...`; group 1 is the MIME type, group 2 the payload. */
 const DATA_URL_RE = /^data:(image\/[\w.+-]+);base64,([\w+/=\s]+)$/i
-
-/** Name of the Android shell object injected by MainActivity. */
-const NATIVE_BRIDGE_KEY = 'notesNative'
-
-interface NativeBridge {
-  /** Base64 data URL of the system clipboard picture, or null. */
-  readClipboardImage?: () => string | null
-}
-
-function nativeBridge(): NativeBridge | null {
-  // Absent in browsers, desktop and iOS builds, so the caller just gets null.
-  return (window as unknown as Record<string, NativeBridge | undefined>)[NATIVE_BRIDGE_KEY] ?? null
-}
 
 /** Decode a base64 image data URL into a File; null for any other URL. */
 export function fileFromDataUrl(url: string, name: string): File | null {
@@ -88,15 +78,27 @@ export function hasTextPayload(data: DataTransfer | null): boolean {
 }
 
 /**
- * Ask the Android shell for the system clipboard picture. Used when a paste
+ * Whether the native clipboard command can answer at all.
+ *
+ * Kept synchronous because a paste handler must decide in the event whether to
+ * claim it: on desktop and iOS the transfer already carries the file, and
+ * claiming the event to await a command that returns nothing would swallow a
+ * paste that used to work. The user agent is the Android signal now that the
+ * injected Kotlin object is gone.
+ */
+export function hasNativeClipboardBridge(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && /android/i.test(navigator.userAgent)
+}
+
+/**
+ * Ask the Rust shell for the system clipboard picture. Used when a paste
  * event reached the page without the image bytes (content:// clip data).
  */
-export function clipboardImageFromNative(): File | null {
-  const bridge = nativeBridge()
-  if (!bridge?.readClipboardImage) return null
+export async function clipboardImageFromNative(): Promise<File | null> {
+  if (!hasNativeClipboardBridge()) return null
   try {
-    const url = bridge.readClipboardImage()
-    return url ? fileFromDataUrl(url, 'clipboard.png') : null
+    const result = await invoke<{ dataUrl: string } | null>('clipboard_image')
+    return result ? fileFromDataUrl(result.dataUrl, 'clipboard.png') : null
   } catch {
     return null
   }

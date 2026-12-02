@@ -6,6 +6,7 @@ import { applyTheme, getStoredTheme } from './theme'
 import { applyFontScale, getAppPrefs, subscribeAppPrefs, type StartTab } from './appPrefs'
 import { installKeyboardViewport } from './system/keyboard'
 import { installSafeAreaInsets } from './system/safeArea'
+import { installKeyboardInsetBridge } from './system/keyboardInsets'
 import LegalConsentGate from './components/LegalConsentGate'
 import { LEGAL_VERSION } from './legal/documents'
 import {
@@ -136,6 +137,10 @@ function App() {
 
   // Android reports its system bars natively; feed them to the safe-area tokens.
   useEffect(() => installSafeAreaInsets(), [])
+
+  // The Android IME moves neither viewport, so poll its inset natively and
+  // republish it as the keyboard event the lifted panels subscribe to.
+  useEffect(() => installKeyboardInsetBridge(), [])
 
   const closeOverlay = () => {
     setOverlay(null)

@@ -5,7 +5,10 @@
 //! 旧的关系型笔记/待办/联系人命令已全部移除。
 
 pub mod agent;
+#[cfg(target_os = "android")]
+pub mod android_jni;
 pub mod assets;
+pub mod clipboard;
 pub mod dir_config;
 pub mod doc;
 pub mod export;

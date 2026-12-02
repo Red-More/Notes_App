@@ -93,6 +93,20 @@ pub fn run() {
                     .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
                     .build(),
             )?;
+            // edge-to-edge 改由 Rust 申请（原因见 commands::safe_area 模块注释：
+            // gen/android 被 gitignore，写进 MainActivity.kt 的东西换机器就没了）。
+            // 放在 setup 里是为了赶在首次绘制之前；读 inset 时还会兜底重试一次。
+            #[cfg(target_os = "android")]
+            if let Some(win) = app.get_webview_window("main") {
+                let result = win.with_webview(|webview| {
+                    webview.jni_handle().exec(|env, activity, _| {
+                        commands::android_jni::ensure_edge_to_edge(env, &activity);
+                    })
+                });
+                if let Err(e) = result {
+                    log::warn!("edge-to-edge request skipped: {e}");
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -185,6 +199,7 @@ pub fn run() {
             commands::mcp::mcp_all_tools,
             commands::mcp::mcp_tool_call,
             commands::safe_area::safe_area_insets,
+            commands::clipboard::clipboard_image,
             commands::lifecycle::exit_app,
         ])
         .run(tauri::generate_context!())

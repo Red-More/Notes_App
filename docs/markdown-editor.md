@@ -240,7 +240,7 @@
 - 操作按钮在 `pointerdown` 时阻止默认行为，避免抢走焦点导致输入法收起；
 - 主动收起输入法（键盘返回键 / 收起按钮）→ 自动失焦退出编辑态、隐藏操作栏；
 - 键盘弹出时编辑器会调用 `scrollIntoView` 保证光标可见；
-- Android 采用原生 IME inset 桥接（`notes-keyboard-inset`），iOS/其他 WebView 采用 `visualViewport`。
+- Android 采用原生 IME inset 桥接（`notes-keyboard-inset`），iOS/其他 WebView 采用 `visualViewport`。事件由 `src/system/keyboardInsets.ts` 轮询 Rust 命令 `safe_area_insets` 得到（Rust 侧无法注册 insets 回调），只在编辑框聚焦期间与键盘弹起时快轮，其余时间不发起调用；edge-to-edge 本身也由 Rust 申请，`gen/android/MainActivity.kt` 保持模板原样。
 
 ## 7. 设置
 

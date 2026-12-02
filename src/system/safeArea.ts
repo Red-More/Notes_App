@@ -14,6 +14,11 @@
  * (navigation bar hidden or shown in immersive mode, 3-button ↔ gesture
  * switch, rotation, split screen). Non-Android builds answer `null`, so the
  * token keeps its `0px` default and the desktop layout is untouched.
+ *
+ * The same command also reports the keyboard height (`ime`), consumed by
+ * `system/keyboardInsets.ts`; this module only writes the system-bar token.
+ * Edge-to-edge itself is requested from Rust too (it used to be one line of
+ * Kotlin in the gitignored `gen/android/MainActivity.kt`).
  */
 
 import { invoke } from '@tauri-apps/api/core'
@@ -22,7 +27,7 @@ const SAFE_BOTTOM_NATIVE = '--safe-bottom-native'
 /** Enough to follow a system change without touching the DOM when it doesn't. */
 const POLL_MS = 1000
 
-type NativeInsets = { bottom: number }
+type NativeInsets = { bottom: number; ime: number }
 
 /** Native physical pixels -> CSS pixels; unusable values mean "no inset". */
 export function insetCssPx(px: unknown, devicePixelRatio: number): number {

@@ -76,6 +76,7 @@ import { hapticTap } from '../system/haptics'
 import { anchorFromCoords, type MenuAnchor, type Point } from '../editor/selectionMenu'
 import {
   clipboardImageFromNative,
+  hasNativeClipboardBridge,
   hasTextPayload,
   imageFilesFromTransfer,
 } from '../system/clipboardImages'
@@ -566,10 +567,15 @@ function buildExtensions(prefs: EditorPrefs, refs: EditorRefs) {
         // Text pastes keep their default behavior, so the native clipboard is
         // only consulted when the transfer carried nothing pasteable.
         if (hasTextPayload(event.clipboardData)) return false
-        const image = clipboardImageFromNative()
-        if (!image) return false
+        if (!hasNativeClipboardBridge()) return false
+        // The command is async, so the event is claimed here and the picture is
+        // inserted when it resolves. A clip with no image inside then pastes
+        // nothing — which is what the default handler would have done too, since
+        // the transfer carries neither files nor text.
         event.preventDefault()
-        refs.onPasteImages.current([image])
+        void clipboardImageFromNative().then((image) => {
+          if (image) refs.onPasteImages.current([image])
+        })
         return true
       },
       // Mobile IMEs may deliver the picture through beforeinput only, with the
