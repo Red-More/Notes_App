@@ -9,21 +9,64 @@ import { primeSafeAreaInsets } from './system/safeArea'
 // their own pointer gestures, so suppressing the default drag is safe.
 document.addEventListener('dragstart', (event) => event.preventDefault())
 
-/** Keep the web launch screen up briefly even on a warm WebView paint. */
-const BOOT_SPLASH_MIN_MS = 120
+/** Footer and loading bar appear after the icon entrance (matches index.html). */
+const BOOT_FOOTER_DELAY_MS = 470
+/** Keep the loading bar on screen for at least this long. */
+const BOOT_BAR_MIN_MS = 1100
 /** Must match the opacity transition in index.html. */
-const BOOT_SPLASH_FADE_MS = 240
+const BOOT_SPLASH_FADE_MS = 280
+/** Never keep the launch screen forever if the app fails to commit. */
+const BOOT_SPLASH_COMMIT_TIMEOUT_MS = 1500
 const bootStartedAt = performance.now()
 
-/** Crossfade the launch screen into the first app frame. */
+/** Wait for two paints so the app frame behind the splash is already drawn. */
+function afterPaint(callback: () => void): void {
+  requestAnimationFrame(() => requestAnimationFrame(callback))
+}
+
+/** Fade the launch screen once React has committed the first app content. */
 function dismissBootSplash(): void {
   const splash = document.getElementById('boot-splash')
   if (!splash) return
-  const elapsed = performance.now() - bootStartedAt
+  // The bar starts after the icon entrance; hold the splash until it has been
+  // visible for the requested minimum, then cross-fade into the app.
+  const fadeAt = bootStartedAt + BOOT_FOOTER_DELAY_MS + BOOT_BAR_MIN_MS
   window.setTimeout(() => {
     splash.classList.add('is-leaving')
     window.setTimeout(() => splash.remove(), BOOT_SPLASH_FADE_MS + 60)
-  }, Math.max(0, BOOT_SPLASH_MIN_MS - elapsed))
+  }, Math.max(0, fadeAt - performance.now()))
+}
+
+/**
+ * React commits asynchronously, so waiting a fixed number of frames can reveal
+ * the raw page background for a moment. Wait for real app content instead
+ * (the portal layer alone does not count), with a timeout as a safety valve.
+ */
+function whenAppCommitted(callback: () => void): void {
+  const root = document.getElementById('root')
+  if (!root) {
+    afterPaint(callback)
+    return
+  }
+  const hasContent = () =>
+    Array.from(root.children).some((child) => child.id !== 'overlay-layer')
+  if (hasContent()) {
+    afterPaint(callback)
+    return
+  }
+
+  let settled = false
+  const finish = () => {
+    if (settled) return
+    settled = true
+    observer.disconnect()
+    afterPaint(callback)
+  }
+  const observer = new MutationObserver(() => {
+    if (hasContent()) finish()
+  })
+  observer.observe(root, { childList: true })
+  window.setTimeout(finish, BOOT_SPLASH_COMMIT_TIMEOUT_MS)
 }
 
 // Android learns the status/navigation bar heights from the native bridge.
@@ -39,7 +82,7 @@ void primeSafeAreaInsets().finally(() => {
       <div id="overlay-layer" className="overlay-layer" />
     </StrictMode>,
   )
-  // Two frames after the commit: the app is already painted behind the splash,
-  // so the fade reveals real content instead of an empty background.
-  requestAnimationFrame(() => requestAnimationFrame(dismissBootSplash))
+  // Fade only after the app content is committed and painted, so the splash
+  // never uncovers an empty background (that read as a cold-start flicker).
+  whenAppCommitted(dismissBootSplash)
 })
