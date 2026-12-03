@@ -25,3 +25,4 @@ docs/issues/
 *.njsproj
 *.sln
 *.sw?
+.trae-html-share-packages/
