@@ -31,17 +31,21 @@ pub struct SafeAreaInsets {
 
 /// 返回 `None` 表示当前读不到（首次布局未完成，或非 Android 目标），
 /// 前端应保留上一次的值而不是清零。
+///
+/// `timeout_ms` 只给首帧前的预读取用：那时 setup 里的数据库初始化还在阻塞
+/// 事件循环，`with_webview` 要等它结束才会被处理，800ms 的轮询上限不够。
 #[tauri::command]
 pub async fn safe_area_insets(
     window: tauri::WebviewWindow,
+    timeout_ms: Option<u64>,
 ) -> Result<Option<SafeAreaInsets>, String> {
     #[cfg(target_os = "android")]
     {
-        android::read(&window).await
+        android::read(&window, timeout_ms).await
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = window;
+        let _ = (window, timeout_ms);
         Ok(None)
     }
 }
@@ -73,8 +77,11 @@ mod android {
     use super::SafeAreaInsets;
     use crate::commands::android_jni;
 
-    /// 主线程繁忙时不无限等待：这一次当作读不到，前端沿用上一次的值。
+    /// 轮询时主线程繁忙不无限等待：这一次当作读不到，前端沿用上一次的值。
     const TIMEOUT: Duration = Duration::from_millis(800);
+    /// 首帧前预读取的上限放宽，足以覆盖 setup 里的数据库初始化；仍设上限，
+    /// 避免事件循环异常时永远不返回。
+    const MAX_TIMEOUT: Duration = Duration::from_secs(10);
 
     /// 只报告一次读取失败，避免每秒刷日志，又不会让故障彻底静默。
     static REPORTED: AtomicBool = AtomicBool::new(false);
@@ -95,15 +102,20 @@ mod android {
             .map_err(|e| e.to_string())
     }
 
-    pub async fn read(window: &WebviewWindow) -> Result<Option<SafeAreaInsets>, String> {
+    pub async fn read(
+        window: &WebviewWindow,
+        timeout_ms: Option<u64>,
+    ) -> Result<Option<SafeAreaInsets>, String> {
+        let timeout = timeout_ms
+            .map(|ms| Duration::from_millis(ms).min(MAX_TIMEOUT))
+            .unwrap_or(TIMEOUT);
         let (tx, rx) = tokio::sync::oneshot::channel::<Option<(i32, i32, i32)>>();
         window
             .with_webview(move |webview| {
                 // exec 在 WebView 线程（即 UI 线程）上回调，并直接给出 Activity。
                 webview.jni_handle().exec(move |env, activity, webview| {
-                    // 一次性完成四件事：Activity Window 背景透明 + 系统栏透明
-                    // + 内容铺满系统栏 + WebView 背景透明。任何一步失败都会记
-                    // warn 日志，不再静默吞异常。
+                    // 系统栏透明 + 内容铺满 + WebView 背景透明，任何一步失败
+                    // 都会记 warn 日志，不再静默吞异常。
                     android_jni::ensure_edge_to_edge(env, activity, webview);
                     let triple =
                         android_jni::read_insets(env, activity).unwrap_or_else(|e| {
@@ -117,7 +129,7 @@ mod android {
             })
             .map_err(|e| e.to_string())?;
 
-        match tokio::time::timeout(TIMEOUT, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Some((top, bottom, ime)))) => {
                 if LAST_TOP.swap(top, Ordering::Relaxed) != top {
                     log::info!("safe area top inset: {top}px (physical)");

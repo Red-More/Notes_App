@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
-import { insetCssPx, installSafeAreaInsets } from './safeArea'
+import { insetCssPx, installSafeAreaInsets, primeSafeAreaInsets } from './safeArea'
 
 const TOP_TOKEN = '--safe-top-native'
 const BOTTOM_TOKEN = '--safe-bottom-native'
@@ -16,12 +16,13 @@ type Harness = {
 }
 
 /** Minimal DOM stand-in: the module touches one style property, three listeners, one timer. */
-function harness(): Harness {
+function harness(options: { androidShell?: boolean } = {}): Harness {
   const props = new Map<string, string>()
   const listeners = new Map<string, (event: Event) => void>()
   let poll: (() => void) | undefined
   let cleared = 0
   vi.stubGlobal('window', {
+    ...(options.androidShell ? { __TAURI_INTERNALS__: {} } : {}),
     devicePixelRatio: 2,
     addEventListener: (type: string, listener: (event: Event) => void) => {
       listeners.set(type, listener)
@@ -172,5 +173,34 @@ describe('native system-bar inset bridge', () => {
     poll()
     await flush()
     expect(invoke).not.toHaveBeenCalled()
+  })
+})
+
+describe('first-paint priming', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Linux; Android 14) Mobile' })
+  })
+
+  it('applies both tokens before the shell renders', async () => {
+    const { props } = harness({ androidShell: true })
+    invoke.mockResolvedValue({ top: 96, bottom: 72 })
+    await primeSafeAreaInsets()
+    expect(invoke).toHaveBeenCalledWith('safe_area_insets', { timeoutMs: 10000 })
+    expect(props.get(TOP_TOKEN)).toBe('48px')
+    expect(props.get(BOTTOM_TOKEN)).toBe('36px')
+  })
+
+  it('skips the native call outside the Android shell', async () => {
+    harness()
+    await primeSafeAreaInsets()
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('keeps the 0px defaults when the bridge rejects', async () => {
+    const { props } = harness({ androidShell: true })
+    invoke.mockRejectedValue(new Error('no command'))
+    await expect(primeSafeAreaInsets()).resolves.toBeUndefined()
+    expect(props.has(TOP_TOKEN)).toBe(false)
+    expect(props.has(BOTTOM_TOKEN)).toBe(false)
   })
 })

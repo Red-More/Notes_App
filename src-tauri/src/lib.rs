@@ -22,6 +22,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 窗口一出现就会沿用主题默认的状态栏颜色（Material3 的紫色），而 setup 里的
+    // 数据库初始化会阻塞事件循环，with_webview / 前端命令都要等它结束才生效。
+    // 所以在事件循环启动前直接把系统栏设为透明，赶在首帧之前去掉紫条。
+    #[cfg(target_os = "android")]
+    commands::android_jni::paint_system_bars_transparent_before_first_frame();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
@@ -95,7 +101,8 @@ pub fn run() {
             )?;
             // edge-to-edge 改由 Rust 申请（原因见 commands::safe_area 模块注释：
             // gen/android 被 gitignore，写进 MainActivity.kt 的东西换机器就没了）。
-            // 放在 setup 里是为了赶在首次绘制之前；读 inset 时还会兜底重试一次。
+            // 读 inset 时还会兜底重试一次；系统栏透明则在首帧前由
+            // `paint_system_bars_transparent_before_first_frame` 提前完成。
             #[cfg(target_os = "android")]
             if let Some(win) = app.get_webview_window("main") {
                 let result = win.with_webview(|webview| {

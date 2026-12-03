@@ -37,24 +37,21 @@ const READ_CHUNK: i32 = 64 * 1024;
 const WINDOW_COMPAT: &str = "androidx/core/view/WindowCompat";
 const INSETS_COMPAT_TYPE: &str = "androidx/core/view/WindowInsetsCompat$Type";
 
-/// 已成功让内容铺满系统栏就不再重复那一步；但透明色部分每次都会重设
-/// （Window 背景、系统栏、WebView 背景都是幂等的 setBackgroundColor(0)，多调
-/// 一次无害，且系统可能在 Activity resume / 主题切换时重置）。
+/// 已成功让内容铺满系统栏就不再重复那一步；系统栏颜色与 WebView 背景每次
+/// 都会重设（幂等，且系统可能在 Activity resume / 主题切换时重置）。
 static EDGE_TO_EDGE_FITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 键盘读取失败只记一次日志（轮询频率高，重复告警没有信息量）。
 static REPORTED_IME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 等价于 Kotlin 侧的 `enableEdgeToEdge()`，但额外把 Activity Window 与
-/// WebView 自身背景一并设透明。只调 setStatusBarColor(0) 是不够的：
+/// 等价于 Kotlin 侧的 `enableEdgeToEdge()`。
 ///
-/// ① Theme.Material3 的 Window 背景默认不透明 —— 即使系统栏透明、WebView
-///    透明，Window 层的底色仍会盖在状态栏图标上（白屏/紫屏取决于主题）。
-/// ② WebView 默认背景也是不透明白色。
+/// 刻意**不**把 Activity Window 背景设透明：窗口在首帧内容绘制前是可见的，
+/// 透明 Window 会露出未绘制的黑色表面（启动黑屏）。保持主题的背景色，页面
+/// 绘制后由 HTML 画布盖住它，观感一致。
 ///
-/// 五步：Window 背景透明 → 状态栏透明 → 导航栏透明 → 内容铺满 → WebView
-/// 透明。额外遍历 WebView 所有父 View 一并设透明，防止 HyperOS/MIUI 在中间
-/// 某层注入了不透明背景。除"铺满"外每步都幂等、每次都重设。
+/// 步骤：状态栏透明 → 导航栏透明 → 内容铺满 → WebView 透明。除"铺满"外
+/// 每步都幂等、每次都重设。
 pub fn ensure_edge_to_edge(env: &mut JNIEnv, activity: &JObject, webview: &JObject) {
     let Ok(window) = env
         .call_method(activity, "getWindow", "()Landroid/view/Window;", &[])
@@ -67,30 +64,7 @@ pub fn ensure_edge_to_edge(env: &mut JNIEnv, activity: &JObject, webview: &JObje
 
     let mut painted = 0;
 
-    // Step 1: Activity Window 自身透明 — 这是最关键的一步。
-    // Window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-    let cd = env
-        .find_class("android/graphics/drawable/ColorDrawable")
-        .ok()
-        .and_then(|cls| {
-            clear_exception(env);
-            env.new_object(&cls, "(I)V", &[JValue::Int(0)]).ok()
-        });
-    if let Some(cd) = cd {
-        match env.call_method(
-            &window,
-            "setBackgroundDrawable",
-            "(Landroid/graphics/drawable/Drawable;)V",
-            &[JValue::Object(&cd)],
-        ) {
-            Ok(_) => painted += 1,
-            Err(_) => clear_exception(env),
-        }
-    } else {
-        clear_exception(env);
-    }
-
-    // Step 2+3: 系统栏透明（幂等）。API 35+ 是 no-op。
+    // Step 1+2: 系统栏透明（幂等）。API 35+ 是 no-op。
     for setter in ["setStatusBarColor", "setNavigationBarColor"] {
         if env
             .call_method(&window, setter, "(I)V", &[JValue::Int(0)])
@@ -102,7 +76,7 @@ pub fn ensure_edge_to_edge(env: &mut JNIEnv, activity: &JObject, webview: &JObje
         }
     }
 
-    // Step 4: 内容铺满到系统栏下。幂等，但只用 once guard 避免无意义的重调。
+    // Step 3: 内容铺满到系统栏下。幂等，但只用 once guard 避免无意义的重调。
     if !EDGE_TO_EDGE_FITTED.load(std::sync::atomic::Ordering::Relaxed) {
         let args = [JValue::Object(&window), JValue::Bool(0 as jboolean)];
         let fitted = match env.call_static_method(
@@ -152,7 +126,7 @@ pub fn ensure_edge_to_edge(env: &mut JNIEnv, activity: &JObject, webview: &JObje
         }
     }
 
-    // Step 5: WebView 自身背景透明（幂等，每次都重设）。
+    // Step 4: WebView 自身背景透明（幂等，每次都重设）。
     match env.call_method(webview, "setBackgroundColor", "(I)V", &[JValue::Int(0)]) {
         Ok(_) => painted += 1,
         Err(e) => {
@@ -161,7 +135,85 @@ pub fn ensure_edge_to_edge(env: &mut JNIEnv, activity: &JObject, webview: &JObje
         }
     }
 
-    log::info!("edge-to-edge painted {painted} (window+2bars+webview)");
+    log::info!("edge-to-edge painted {painted} (2bars+fitted+webview)");
+}
+
+/// 在 Tauri 事件循环启动前，把状态栏与导航栏设为透明。
+///
+/// `with_webview` 与前端命令都排在事件循环上，而 setup 中的数据库初始化会
+/// 阻塞事件循环约 1 秒；等它们执行时，窗口早已用 Material3 的默认状态栏
+/// 颜色（紫色）画过。这里直接操作 Activity 的 Window，赶在首帧之前生效。
+///
+/// 调用点必须在 DecorView 创建之前（`run()` 刚进入时满足）：PhoneWindow
+/// 会记住 forced 状态栏颜色，generateLayout 时不再套用主题默认值。
+pub fn paint_system_bars_transparent_before_first_frame() {
+    use tauri::tao::platform::android::prelude::main_android_context;
+
+    let Some(ctx) = main_android_context() else {
+        log::warn!("early system bar paint: no android context");
+        return;
+    };
+    // SAFETY: AndroidContext 里的 JavaVM 与 Activity 全局引用由 tao 在
+    // Activity onCreate 时注册，生命周期覆盖整个进程。
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx.java_vm.cast()) }) else {
+        log::warn!("early system bar paint: invalid JavaVM");
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread_as_daemon() else {
+        log::warn!("early system bar paint: thread attach failed");
+        return;
+    };
+    let activity = unsafe { JObject::from_raw(ctx.context_jobject.cast()) };
+    let window = match env
+        .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])
+        .and_then(|v| v.l())
+    {
+        Ok(window) => window,
+        Err(e) => {
+            clear_exception(&mut env);
+            log::warn!("early system bar paint: getWindow failed: {e}");
+            return;
+        }
+    };
+
+    let mut painted = 0;
+    for setter in ["setStatusBarColor", "setNavigationBarColor"] {
+        match env.call_method(&window, setter, "(I)V", &[JValue::Int(0)]) {
+            Ok(_) => painted += 1,
+            Err(e) => {
+                clear_exception(&mut env);
+                log::warn!("early system bar paint: {setter} failed: {e}");
+            }
+        }
+    }
+
+    // API 30+ 的 Window.setDecorFitsSystemWindows 只记录字段，ViewRootImpl
+    // 尚未创建时不会触碰视图；这样 WebView 从第一次布局起就是 edge-to-edge，
+    // 后续不再发生视口变化，也就没有整页上/下位移。API 35+ 系统强制该行为。
+    let sdk = env
+        .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
+        .and_then(|v| v.i())
+        .unwrap_or(0);
+    if sdk >= 30 {
+        match env.call_method(
+            &window,
+            "setDecorFitsSystemWindows",
+            "(Z)V",
+            &[JValue::Bool(0 as jboolean)],
+        ) {
+            Ok(_) => {
+                // 已由 Window 记录并在首次布局时生效，后续 ensure_edge_to_edge
+                // 不必再申请一次，避免在首帧之后再触发 relayout。
+                EDGE_TO_EDGE_FITTED.store(true, std::sync::atomic::Ordering::Relaxed);
+                painted += 1;
+            }
+            Err(e) => {
+                clear_exception(&mut env);
+                log::warn!("early system bar paint: setDecorFitsSystemWindows failed: {e}");
+            }
+        }
+    }
+    log::info!("early system bar paint: {painted} window attributes applied");
 }
 
 /// 让系统栏（状态栏/导航栏）图标的明暗跟随**应用主题**，而不是系统主题。

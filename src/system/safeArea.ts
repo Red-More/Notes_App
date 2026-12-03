@@ -24,6 +24,8 @@ const SAFE_TOP_NATIVE = '--safe-top-native'
 const SAFE_BOTTOM_NATIVE = '--safe-bottom-native'
 /** Enough to follow a system change without touching the DOM when it doesn't. */
 const POLL_MS = 1000
+/** First-paint read: long enough to outlast the startup database work. */
+const PRIME_TIMEOUT_MS = 10000
 
 type NativeInsets = { top: number; bottom: number; ime: number }
 
@@ -32,6 +34,46 @@ export function insetCssPx(px: unknown, devicePixelRatio: number): number {
   if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return 0
   const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
   return Math.round(px / ratio)
+}
+
+/** The native command only answers in the Android shell. */
+function isAndroidShell(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in window &&
+    typeof navigator !== 'undefined' &&
+    /android/i.test(navigator.userAgent)
+  )
+}
+
+/** Publish one native inset as a CSS px token. */
+function setInsetToken(token: string, physicalPx: unknown): void {
+  const cssPx = insetCssPx(physicalPx, window.devicePixelRatio)
+  document.documentElement.style.setProperty(token, `${cssPx}px`)
+}
+
+/**
+ * Read the native insets once *before* the first render. `#root` pads itself
+ * from these tokens, so filling them from a mount effect lays the first frame
+ * out at 0px and then shifts the whole shell down when the IPC answers — the
+ * one-time launch jitter. `main.tsx` awaits this before mounting React, so the
+ * first painted frame is already correct; the poll in `installSafeAreaInsets`
+ * keeps the tokens in sync afterwards.
+ */
+export async function primeSafeAreaInsets(): Promise<void> {
+  if (!isAndroidShell()) return
+  try {
+    // The native side queues the read behind startup database work, so give the
+    // first read a longer cap than the 800ms poll timeout.
+    const insets = await invoke<NativeInsets | null>('safe_area_insets', {
+      timeoutMs: PRIME_TIMEOUT_MS,
+    })
+    if (!insets) return
+    setInsetToken(SAFE_TOP_NATIVE, insets.top)
+    setInsetToken(SAFE_BOTTOM_NATIVE, insets.bottom)
+  } catch {
+    // Browser preview or a build without the command: keep the 0px defaults.
+  }
 }
 
 export function installSafeAreaInsets(): () => void {

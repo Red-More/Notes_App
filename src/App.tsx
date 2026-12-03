@@ -135,7 +135,8 @@ function App() {
   // Track the visual viewport so the soft keyboard never covers the composer.
   useEffect(() => installKeyboardViewport(), [])
 
-  // Android reports its system bars natively; feed them to the safe-area tokens.
+  // Android reports its system bars natively; main.tsx primes the tokens before
+  // the first paint, and this keeps them in sync afterwards.
   useEffect(() => installSafeAreaInsets(), [])
 
   // The Android IME moves neither viewport, so poll its inset natively and
