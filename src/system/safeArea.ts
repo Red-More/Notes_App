@@ -2,10 +2,12 @@
  * Android system-bar insets bridge.
  *
  * An edge-to-edge WebView neither shrinks its viewport for the system bars nor
- * reports `env(safe-area-inset-*)`, so the bottom navigation bar / gesture
- * handle would cover the tab bar. The Rust command `safe_area_insets` reads
- * `WindowInsets` natively; this module turns the physical pixels into CSS px
- * and publishes them as `--safe-bottom-native`, which the CSS tokens merge
+ * reports `env(safe-area-inset-*)`, so the top content would sit under the
+ * status bar / notch and the bottom navigation bar / gesture handle would
+ * cover the tab bar. The Rust command `safe_area_insets` reads `WindowInsets`
+ * natively (top statusBars + bottom navigationBars/systemGestures + IME); this
+ * module turns the physical pixels into CSS px and publishes them as
+ * `--safe-top-native` / `--safe-bottom-native`, which the CSS tokens merge
  * with `env()`.
  *
  * The value is polled rather than pushed: observing inset changes from Rust
@@ -13,23 +15,19 @@
  * changes re-query immediately and a low-frequency timer covers the rest
  * (navigation bar hidden or shown in immersive mode, 3-button ↔ gesture
  * switch, rotation, split screen). Non-Android builds answer `null`, so the
- * token keeps its `0px` default and the desktop layout is untouched.
- *
- * The same command also reports the keyboard height (`ime`), consumed by
- * `system/keyboardInsets.ts`; this module only writes the system-bar token.
- * Edge-to-edge itself is requested from Rust too (it used to be one line of
- * Kotlin in the gitignored `gen/android/MainActivity.kt`).
+ * tokens keep their `0px` defaults and the desktop layout is untouched.
  */
 
 import { invoke } from '@tauri-apps/api/core'
 
+const SAFE_TOP_NATIVE = '--safe-top-native'
 const SAFE_BOTTOM_NATIVE = '--safe-bottom-native'
 /** Enough to follow a system change without touching the DOM when it doesn't. */
 const POLL_MS = 1000
 
-type NativeInsets = { bottom: number; ime: number }
+type NativeInsets = { top: number; bottom: number; ime: number }
 
-/** Native physical pixels -> CSS pixels; unusable values mean "no inset". */
+/** Native physical pixels -> CSS px; unusable values mean "no inset". */
 export function insetCssPx(px: unknown, devicePixelRatio: number): number {
   if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return 0
   const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
@@ -38,15 +36,23 @@ export function insetCssPx(px: unknown, devicePixelRatio: number): number {
 
 export function installSafeAreaInsets(): () => void {
   const root = document.documentElement
-  let applied = -1
+  let appliedTop = -1
+  let appliedBottom = -1
   let disposed = false
   let inFlight = false
   let reported = false
 
-  const apply = (bottomPx: unknown) => {
-    const cssPx = insetCssPx(bottomPx, window.devicePixelRatio)
-    if (cssPx === applied) return
-    applied = cssPx
+  const applyTop = (px: unknown) => {
+    const cssPx = insetCssPx(px, window.devicePixelRatio)
+    if (cssPx === appliedTop) return
+    appliedTop = cssPx
+    root.style.setProperty(SAFE_TOP_NATIVE, `${cssPx}px`)
+  }
+
+  const applyBottom = (px: unknown) => {
+    const cssPx = insetCssPx(px, window.devicePixelRatio)
+    if (cssPx === appliedBottom) return
+    appliedBottom = cssPx
     root.style.setProperty(SAFE_BOTTOM_NATIVE, `${cssPx}px`)
   }
 
@@ -56,8 +62,22 @@ export function installSafeAreaInsets(): () => void {
     try {
       const insets = await invoke<NativeInsets | null>('safe_area_insets')
       // `null` means the native side cannot measure yet: keep the last value
-      // instead of collapsing the tab bar onto the system bar.
-      if (insets) apply(insets.bottom)
+      // instead of collapsing content onto the system bars.
+      if (insets) {
+        applyTop(insets.top)
+        applyBottom(insets.bottom)
+        // One-shot diagnostic so we can confirm the JNI bridge is alive;
+        // WebView console shows up in `adb logcat Chrome:V`.
+        if (appliedTop >= 0 && appliedBottom >= 0 && !reported) {
+          reported = true
+          console.info(
+            `[safe-area] native bridge alive — top=${appliedTop}px bottom=${appliedBottom}px`,
+          )
+        }
+      } else if (!reported) {
+        reported = true
+        console.warn('[safe-area] native bridge answered null (not ready yet?)')
+      }
     } catch (error) {
       // Browser preview, or the command is missing: the layout stays as it is.
       // Report once, so a broken bridge shows up instead of being swallowed.
@@ -82,7 +102,9 @@ export function installSafeAreaInsets(): () => void {
     window.removeEventListener('resize', refresh)
     window.removeEventListener('orientationchange', refresh)
     document.removeEventListener('visibilitychange', refresh)
+    root.style.removeProperty(SAFE_TOP_NATIVE)
     root.style.removeProperty(SAFE_BOTTOM_NATIVE)
-    applied = -1
+    appliedTop = -1
+    appliedBottom = -1
   }
 }

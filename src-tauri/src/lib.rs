@@ -99,8 +99,8 @@ pub fn run() {
             #[cfg(target_os = "android")]
             if let Some(win) = app.get_webview_window("main") {
                 let result = win.with_webview(|webview| {
-                    webview.jni_handle().exec(|env, activity, _| {
-                        commands::android_jni::ensure_edge_to_edge(env, &activity);
+                    webview.jni_handle().exec(|env, activity, webview| {
+                        commands::android_jni::ensure_edge_to_edge(env, &activity, &webview);
                     })
                 });
                 if let Err(e) = result {
@@ -199,6 +199,7 @@ pub fn run() {
             commands::mcp::mcp_all_tools,
             commands::mcp::mcp_tool_call,
             commands::safe_area::safe_area_insets,
+            commands::safe_area::set_status_bar_appearance,
             commands::clipboard::clipboard_image,
             commands::lifecycle::exit_app,
         ])

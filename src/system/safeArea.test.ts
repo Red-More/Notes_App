@@ -5,7 +5,8 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
 import { insetCssPx, installSafeAreaInsets } from './safeArea'
 
-const TOKEN = '--safe-bottom-native'
+const TOP_TOKEN = '--safe-top-native'
+const BOTTOM_TOKEN = '--safe-bottom-native'
 
 type Harness = {
   props: Map<string, string>
@@ -95,49 +96,53 @@ describe('native system-bar inset conversion', () => {
 })
 
 describe('native system-bar inset bridge', () => {
-  it('publishes the inset read on mount', async () => {
+  it('publishes both top and bottom insets on mount', async () => {
     const { props } = harness()
-    invoke.mockResolvedValue({ bottom: 72 })
+    invoke.mockResolvedValue({ top: 96, bottom: 72 })
     const uninstall = installSafeAreaInsets()
     await flush()
     expect(invoke).toHaveBeenCalledWith('safe_area_insets')
-    expect(props.get(TOKEN)).toBe('36px')
+    expect(props.get(TOP_TOKEN)).toBe('48px')
+    expect(props.get(BOTTOM_TOKEN)).toBe('36px')
     uninstall()
   })
 
   it('follows a system-bar change picked up by the poll', async () => {
     const { props, poll } = harness()
-    invoke.mockResolvedValue({ bottom: 72 })
+    invoke.mockResolvedValue({ top: 96, bottom: 72 })
     const uninstall = installSafeAreaInsets()
     await flush()
-    invoke.mockResolvedValue({ bottom: 96 })
+    invoke.mockResolvedValue({ top: 104, bottom: 96 })
     poll()
     await flush()
-    expect(props.get(TOKEN)).toBe('48px')
+    expect(props.get(TOP_TOKEN)).toBe('52px')
+    expect(props.get(BOTTOM_TOKEN)).toBe('48px')
     uninstall()
   })
 
   it('re-reads when the viewport or visibility changes', async () => {
     const { props, emit } = harness()
-    invoke.mockResolvedValue({ bottom: 48 })
+    invoke.mockResolvedValue({ top: 80, bottom: 48 })
     const uninstall = installSafeAreaInsets()
     await flush()
-    invoke.mockResolvedValue({ bottom: 0 })
+    invoke.mockResolvedValue({ top: 80, bottom: 0 })
     emit('orientationchange')
     await flush()
-    expect(props.get(TOKEN)).toBe('0px')
+    expect(props.get(TOP_TOKEN)).toBe('40px')
+    expect(props.get(BOTTOM_TOKEN)).toBe('0px')
     uninstall()
   })
 
   it('keeps the last value while the native side cannot measure', async () => {
     const { props, poll } = harness()
-    invoke.mockResolvedValue({ bottom: 72 })
+    invoke.mockResolvedValue({ top: 96, bottom: 72 })
     const uninstall = installSafeAreaInsets()
     await flush()
     invoke.mockResolvedValue(null)
     poll()
     await flush()
-    expect(props.get(TOKEN)).toBe('36px')
+    expect(props.get(TOP_TOKEN)).toBe('48px')
+    expect(props.get(BOTTOM_TOKEN)).toBe('36px')
     uninstall()
   })
 
@@ -147,7 +152,8 @@ describe('native system-bar inset bridge', () => {
     invoke.mockRejectedValue(new Error('not a Tauri window'))
     const uninstall = installSafeAreaInsets()
     await flush()
-    expect(props.has(TOKEN)).toBe(false)
+    expect(props.has(TOP_TOKEN)).toBe(false)
+    expect(props.has(BOTTOM_TOKEN)).toBe(false)
     poll()
     await flush()
     expect(warn).toHaveBeenCalledTimes(1)
@@ -155,12 +161,13 @@ describe('native system-bar inset bridge', () => {
     uninstall()
   })
 
-  it('removes the token and stops polling on teardown', async () => {
+  it('removes both tokens and stops polling on teardown', async () => {
     const { props, poll, cleared } = harness()
-    invoke.mockResolvedValue({ bottom: 72 })
+    invoke.mockResolvedValue({ top: 96, bottom: 72 })
     installSafeAreaInsets()()
     expect(cleared()).toBe(1)
-    expect(props.has(TOKEN)).toBe(false)
+    expect(props.has(TOP_TOKEN)).toBe(false)
+    expect(props.has(BOTTOM_TOKEN)).toBe(false)
     invoke.mockClear()
     poll()
     await flush()

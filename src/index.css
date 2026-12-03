@@ -57,26 +57,22 @@
   --large-title-height: 54px;
   --search-collapse-travel: calc(var(--large-title-height) + var(--search-bar-height));
   /* ===== Mobile safe-area adaptation spec =====
-   * --safe-top / --safe-bottom : OS-reported insets (0 when the OS reports none).
-   * --safe-bottom-native       : Android WindowInsets bottom (nav bar or gesture
-   *                              handle, whichever reaches further), read by the
-   *                              Rust command `safe_area_insets` through
-   *                              src/system/safeArea.ts. The WebView reports no
-   *                              env() there, so it is merged into --safe-bottom
-   *                              above; it stays 0px on desktop and iOS.
+   * --safe-top                : OS-reported top inset (status bar / notch
+   *                              cutout). `env()` returns 0 on Android
+   *                              edge-to-edge, so --safe-top-native supplies
+   *                              the native fallback merged via max().
+   * --safe-bottom             : OS-reported bottom inset (navigation bar /
+   *                              gesture handle). Same native fallback logic.
+   * --safe-top-native         : Android WindowInsets top, read by the Rust
+   *                              command `safe_area_insets` through
+   *                              src/system/safeArea.ts. Stays 0px on desktop
+   *                              and iOS where env() is reliable.
+   * --safe-bottom-native      : Android WindowInsets bottom (nav bar or
+   *                              gesture handle, whichever reaches further).
    * --tabbar-offset            : fixed lift so bottom bars clear the gesture area
    *                              even if the WebView reports no inset.
-   * --gesture-lift             : guaranteed clearance floor for edge-to-edge sheets.
-   *                              Some WebViews report no inset (env()=0) even when
-   *                              the bottom is overlapped by a gesture zone; the
-   *                              floor keeps interactive bottom bars clear (~24px
-   *                              worst-case gesture nav; iOS home indicator is
-   *                              always reported reliably via env(), so this only
-   *                              activates when the inset is missing/unreliable).
    * --nav-clearance            : offset used by ANY element floating above the
    *                              bottom edge (tabbar, fab, action-bar, toast).
-   * --safe-bottom-pad          : inner padding for edge-to-edge containers whose
-   *                              background runs to the screen edge (modal, action-sheet, editor-bottombar).
    * --tabbar-height            : nav bar content height, drives scroll/FAB clearances.
    * Rules:
    *   1. Bottom-floating UI  -> offset with `... var(--nav-clearance)`.
@@ -84,10 +80,15 @@
    *   3. Scrollable pages    -> bottom padding keeps content clear of the nav.
    *   4. Never hardcode env()/px for bottom spacing in components; always use the tokens.
    */
-  --safe-top: env(safe-area-inset-top);
+  --safe-top-native: 0px;
+  --safe-top: max(env(safe-area-inset-top), var(--safe-top-native));
   --safe-bottom-native: 0px;
   --safe-bottom: max(env(safe-area-inset-bottom), var(--safe-bottom-native));
-  --tabbar-offset: 10px;
+  /* Zero — the native safe-area bridge now reads the real inset from the OS
+     (WindowInsets on Android, env() on iOS), so there is no hardcoded "lift"
+     needed even when the WebView reports nothing. The tabbar itself stays
+     bottom: 0 and lets its bottom padding clear the system bars. */
+  --tabbar-offset: 0px;
   --nav-clearance: max(var(--tabbar-offset), var(--safe-bottom));
   --gesture-lift: 24px;
   --safe-bottom-pad: max(var(--gesture-lift), var(--safe-bottom));
@@ -140,7 +141,14 @@ a {
   /* JS tracks the visual viewport so the soft keyboard never covers the
      composer; 100svh is the fallback before the first measurement. */
   height: var(--app-height, 100svh);
+  /* safe-top raised here: the outermost app container reserves the status-bar
+     inset so everything inside starts below it. Background clipped to
+     content-box keeps the safe-top padding zone transparent — the WebView
+     background (set transparent at the JNI layer) shows through to the system
+     wallpaper/launcher behind the status-bar icons. */
+  padding-top: var(--safe-top);
   background: var(--bg);
+  background-clip: content-box;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -433,14 +441,13 @@ textarea {
 
 .tabbar {
   position: absolute;
-  /* The system inset is reserved inside the bar instead of lifting it: the
-     surface runs to the screen edge (edge-to-edge) while the items stay clear
-     of the navigation bar / gesture handle. Without a native inset this is the
-     previous 10px fixed lift. */
-  bottom: max(0px, calc(var(--nav-clearance) - var(--safe-bottom-native)));
+  bottom: 0;
   left: 0;
   right: 0;
   display: flex;
+  /* Background stays full-width (no clip) so the bar surface reaches the screen
+     edge; the bottom padding reserves space inside the bar for the navigation
+     bar / gesture handle. */
   background: var(--surface);
   border-top: 1px solid var(--border);
   padding: 6px 8px calc(6px + var(--safe-bottom-native));
@@ -472,7 +479,8 @@ textarea {
 
 /* ============ Page header / search ============ */
 .page-header {
-  padding: calc(10px + var(--safe-top)) 16px 8px;
+  /* safe-top is now reserved by #root; the header sits below that zone. */
+  padding: 10px 16px 8px;
   background: var(--bg);
 }
 
@@ -1074,7 +1082,8 @@ textarea {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: calc(8px + var(--safe-top)) 8px 8px;
+  /* safe-top is reserved by #root. */
+  padding: 8px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -1084,7 +1093,7 @@ textarea {
    (44px actions); reserving the taller height (44 + 8 + 8 padding + 1 border)
    keeps the content still. */
 .note-editor-page .editor-topbar {
-  min-height: calc(61px + var(--safe-top));
+  min-height: 61px;
 }
 
 /* The quick-syntax bar is positioned against the page, not the viewport. */
@@ -7549,7 +7558,8 @@ body.kb-open .chat-page.expanded .chat-composer {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  padding: calc(6px + var(--safe-top)) 10px 6px;
+  /* safe-top is reserved by #root. */
+  padding: 6px 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }

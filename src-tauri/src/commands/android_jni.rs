@@ -21,6 +21,12 @@ const API_INSETS_TYPE: i32 = 30;
 /// AndroidX 不可用时的平台兜底：SYSTEM_UI_FLAG_LAYOUT_STABLE (0x100)
 /// | LAYOUT_HIDE_NAVIGATION (0x200) | LAYOUT_FULLSCREEN (0x400)。
 const LEGACY_LAYOUT_FLAGS: i32 = 0x100 | 0x200 | 0x400;
+/// API 30+ `WindowInsetsController#setSystemBarsAppearance` 的浅色图标标志。
+const APPEARANCE_LIGHT_STATUS_BARS: i32 = 0x8;
+const APPEARANCE_LIGHT_NAVIGATION_BARS: i32 = 0x10;
+/// API 30 以下等价的 View 标志位。
+const SYSTEM_UI_FLAG_LIGHT_STATUS_BAR: i32 = 0x2000;
+const SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR: i32 = 0x10;
 /// 剪贴板图片的字节上限（base64 后约 32MB，与 WebView 侧的处理能力相称）。
 const MAX_CLIPBOARD_BYTES: usize = 24 * 1024 * 1024;
 /// 读一次流的分块大小。
@@ -31,32 +37,60 @@ const READ_CHUNK: i32 = 64 * 1024;
 const WINDOW_COMPAT: &str = "androidx/core/view/WindowCompat";
 const INSETS_COMPAT_TYPE: &str = "androidx/core/view/WindowInsetsCompat$Type";
 
-/// 已申请过一次 edge-to-edge 就不再重复申请。
-static EDGE_TO_EDGE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 已成功让内容铺满系统栏就不再重复那一步；但透明色部分每次都会重设
+/// （Window 背景、系统栏、WebView 背景都是幂等的 setBackgroundColor(0)，多调
+/// 一次无害，且系统可能在 Activity resume / 主题切换时重置）。
+static EDGE_TO_EDGE_FITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 键盘读取失败只记一次日志（轮询频率高，重复告警没有信息量）。
 static REPORTED_IME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 等价于 Kotlin 侧的 `enableEdgeToEdge()`：让内容铺满系统栏，系统栏透明。
+/// 等价于 Kotlin 侧的 `enableEdgeToEdge()`，但额外把 Activity Window 与
+/// WebView 自身背景一并设透明。只调 setStatusBarColor(0) 是不够的：
 ///
-/// 透明色与"铺满"分两步无条件执行：早先版本铺满调用一失败就 `return`，连透明色
-/// 都没设上，状态栏退回 `Theme.Material3` 的默认底色（整机表现为紫色状态栏）。
+/// ① Theme.Material3 的 Window 背景默认不透明 —— 即使系统栏透明、WebView
+///    透明，Window 层的底色仍会盖在状态栏图标上（白屏/紫屏取决于主题）。
+/// ② WebView 默认背景也是不透明白色。
 ///
-/// 只在成功时置位；失败保持未置位，下一次读 inset 时还会再试。
-pub fn ensure_edge_to_edge(env: &mut JNIEnv, activity: &JObject) {
-    if EDGE_TO_EDGE_DONE.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
+/// 五步：Window 背景透明 → 状态栏透明 → 导航栏透明 → 内容铺满 → WebView
+/// 透明。额外遍历 WebView 所有父 View 一并设透明，防止 HyperOS/MIUI 在中间
+/// 某层注入了不透明背景。除"铺满"外每步都幂等、每次都重设。
+pub fn ensure_edge_to_edge(env: &mut JNIEnv, activity: &JObject, webview: &JObject) {
     let Ok(window) = env
         .call_method(activity, "getWindow", "()Landroid/view/Window;", &[])
         .and_then(|v| v.l())
     else {
         clear_exception(env);
+        log::warn!("ensure_edge_to_edge: Activity.getWindow failed");
         return;
     };
 
-    // 第一步：系统栏透明。API 35 起是 no-op（系统已强制 edge-to-edge）。
     let mut painted = 0;
+
+    // Step 1: Activity Window 自身透明 — 这是最关键的一步。
+    // Window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+    let cd = env
+        .find_class("android/graphics/drawable/ColorDrawable")
+        .ok()
+        .and_then(|cls| {
+            clear_exception(env);
+            env.new_object(&cls, "(I)V", &[JValue::Int(0)]).ok()
+        });
+    if let Some(cd) = cd {
+        match env.call_method(
+            &window,
+            "setBackgroundDrawable",
+            "(Landroid/graphics/drawable/Drawable;)V",
+            &[JValue::Object(&cd)],
+        ) {
+            Ok(_) => painted += 1,
+            Err(_) => clear_exception(env),
+        }
+    } else {
+        clear_exception(env);
+    }
+
+    // Step 2+3: 系统栏透明（幂等）。API 35+ 是 no-op。
     for setter in ["setStatusBarColor", "setNavigationBarColor"] {
         if env
             .call_method(&window, setter, "(I)V", &[JValue::Int(0)])
@@ -68,51 +102,154 @@ pub fn ensure_edge_to_edge(env: &mut JNIEnv, activity: &JObject) {
         }
     }
 
-    // 第二步：内容铺满到系统栏下。优先 AndroidX 兼容层，它不可用再退到 View 的
-    // 平台 flag（API 30 起弃用但仍生效；API 35+ 本就直接铺满，无需生效）。
-    let args = [JValue::Object(&window), JValue::Bool(0 as jboolean)];
-    let fitted = match env.call_static_method(
-        WINDOW_COMPAT,
-        "setDecorFitsSystemWindows",
-        "(Landroid/view/Window;Z)V",
-        &args,
-    ) {
-        Ok(_) => Some("WindowCompat"),
-        Err(_) => {
-            clear_exception(env);
-            let decor = env
-                .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])
-                .and_then(|v| v.l())
-                .ok();
-            let flagged = decor.is_some_and(|decor| {
-                env.call_method(
-                    &decor,
-                    "setSystemUiVisibility",
-                    "(I)V",
-                    &[JValue::Int(LEGACY_LAYOUT_FLAGS)],
-                )
-                .is_ok()
-            });
-            if !flagged {
+    // Step 4: 内容铺满到系统栏下。幂等，但只用 once guard 避免无意义的重调。
+    if !EDGE_TO_EDGE_FITTED.load(std::sync::atomic::Ordering::Relaxed) {
+        let args = [JValue::Object(&window), JValue::Bool(0 as jboolean)];
+        let fitted = match env.call_static_method(
+            WINDOW_COMPAT,
+            "setDecorFitsSystemWindows",
+            "(Landroid/view/Window;Z)V",
+            &args,
+        ) {
+            Ok(_) => Some("WindowCompat"),
+            Err(_) => {
                 clear_exception(env);
+                let decor = env
+                    .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])
+                    .and_then(|v| v.l())
+                    .ok();
+                let flagged = decor.is_some_and(|decor| {
+                    // OR the layout flags into the current set: setSystemUiVisibility
+                    // replaces the whole flag set, so a plain overwrite would wipe the
+                    // light-status-bar flags installed by the theme / appearance sync.
+                    let current = env
+                        .call_method(&decor, "getSystemUiVisibility", "()I", &[])
+                        .and_then(|v| v.i())
+                        .unwrap_or(0);
+                    clear_exception(env);
+                    env.call_method(
+                        &decor,
+                        "setSystemUiVisibility",
+                        "(I)V",
+                        &[JValue::Int(current | LEGACY_LAYOUT_FLAGS)],
+                    )
+                    .is_ok()
+                });
+                if !flagged {
+                    clear_exception(env);
+                }
+                flagged.then_some("systemUiVisibility")
             }
-            flagged.then_some("systemUiVisibility")
+        };
+        match fitted {
+            Some(source) => {
+                EDGE_TO_EDGE_FITTED.store(true, std::sync::atomic::Ordering::Relaxed);
+                log::info!("edge-to-edge fitted via {source}");
+            }
+            None => {
+                log::warn!("edge-to-edge fit failed: neither WindowCompat nor View flags answered");
+            }
         }
+    }
+
+    // Step 5: WebView 自身背景透明（幂等，每次都重设）。
+    match env.call_method(webview, "setBackgroundColor", "(I)V", &[JValue::Int(0)]) {
+        Ok(_) => painted += 1,
+        Err(e) => {
+            clear_exception(env);
+            log::warn!("WebView.setBackgroundColor(0) failed: {e}");
+        }
+    }
+
+    log::info!("edge-to-edge painted {painted} (window+2bars+webview)");
+}
+
+/// 让系统栏（状态栏/导航栏）图标的明暗跟随**应用主题**，而不是系统主题。
+///
+/// Android 主题（values / values-night）只随系统暗色模式切换
+/// `windowLightStatusBar`，但应用有自己的 light/dark/system 开关。当系统
+/// 深色、应用浅色时，系统会画白图标，叠在浅色页面上就表现为“状态栏图标
+/// 被白色背景盖住”。前端在每次主题生效后调用本命令，把真实明暗同步过来。
+///
+/// API 30+ 走 `WindowInsetsController#setSystemBarsAppearance`；更老的系统
+/// 退到 `View#setSystemUiVisibility` 的 LIGHT_*_BAR 标志位。
+pub fn set_status_bar_appearance(env: &mut JNIEnv, activity: &JObject, dark: bool) {
+    let Ok(window) = env
+        .call_method(activity, "getWindow", "()Landroid/view/Window;", &[])
+        .and_then(|v| v.l())
+    else {
+        clear_exception(env);
+        log::warn!("set_status_bar_appearance: Activity.getWindow failed");
+        return;
     };
 
-    match fitted {
-        Some(source) => {
-            EDGE_TO_EDGE_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
-            log::info!("edge-to-edge applied via {source} (system bars painted: {painted}/2)");
+    // API 30+: WindowInsetsController 是权威路径，且不受 legacy flag 覆盖影响。
+    let controller = env
+        .call_method(
+            &window,
+            "getInsetsController",
+            "()Landroid/view/WindowInsetsController;",
+            &[],
+        )
+        .and_then(|v| v.l())
+        .ok()
+        .filter(|c| !c.is_null());
+    if let Some(controller) = controller {
+        let mask = APPEARANCE_LIGHT_STATUS_BARS | APPEARANCE_LIGHT_NAVIGATION_BARS;
+        // LIGHT_* 置位 = 深色图标，适用于浅色背景；深色主题则清零。
+        let appearance = if dark { 0 } else { mask };
+        if env
+            .call_method(
+                &controller,
+                "setSystemBarsAppearance",
+                "(II)V",
+                &[JValue::Int(appearance), JValue::Int(mask)],
+            )
+            .is_ok()
+        {
+            log::info!(
+                "system bar icons: {} (insets controller)",
+                if dark { "light" } else { "dark" }
+            );
+            return;
         }
-        None => {
-            log::warn!("edge-to-edge request failed: neither androidx.core nor View flags answered")
-        }
+        clear_exception(env);
+    } else {
+        clear_exception(env);
+    }
+
+    // API 30 以下：legacy View 标志位。
+    let Ok(decor) = env
+        .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])
+        .and_then(|v| v.l())
+    else {
+        clear_exception(env);
+        return;
+    };
+    let current = env
+        .call_method(&decor, "getSystemUiVisibility", "()I", &[])
+        .and_then(|v| v.i())
+        .unwrap_or(0);
+    clear_exception(env);
+    let light = SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+    let flags = if dark { current & !light } else { current | light };
+    if env
+        .call_method(&decor, "setSystemUiVisibility", "(I)V", &[JValue::Int(flags)])
+        .is_ok()
+    {
+        log::info!(
+            "system bar icons: {} (legacy flags)",
+            if dark { "light" } else { "dark" }
+        );
+    } else {
+        clear_exception(env);
+        log::warn!("set_status_bar_appearance: setSystemUiVisibility failed");
     }
 }
 
-/// 底部系统栏与键盘各占多少物理像素；`None` 表示当前读不到（首次布局未完成）。
-pub fn read_bottom_and_ime(env: &mut JNIEnv, activity: &JObject) -> JniResult<Option<(i32, i32)>> {
+/// 顶部状态栏、底部导航栏与键盘各占多少物理像素；`None` 表示当前读不到
+/// （首次布局未完成）。
+pub fn read_insets(env: &mut JNIEnv, activity: &JObject) -> JniResult<Option<(i32, i32, i32)>> {
     let window = env
         .call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?
         .l()?;
@@ -120,11 +257,15 @@ pub fn read_bottom_and_ime(env: &mut JNIEnv, activity: &JObject) -> JniResult<Op
         .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?
         .l()?;
 
+    let top = match read_top(env, &decor)? {
+        Some(v) => v,
+        None => return Ok(None),
+    };
     let bottom = match read_bottom(env, &decor)? {
         Some(v) => v,
         None => return Ok(None),
     };
-    // 键盘读不到时按 0 处理：那是"没有键盘"，与"读不到底部栏"语义不同。
+    // 键盘读不到时按 0 处理：那是"没有键盘"，与"读不到系统栏"语义不同。
     let ime = read_ime(env, &decor).unwrap_or_else(|e| {
         clear_exception(env);
         // 键盘 inset 按 120ms 轮询，失败日志只报一次，避免刷满旋转日志。
@@ -133,7 +274,7 @@ pub fn read_bottom_and_ime(env: &mut JNIEnv, activity: &JObject) -> JniResult<Op
         }
         0
     });
-    Ok(Some((bottom, ime)))
+    Ok(Some((top, bottom, ime)))
 }
 
 fn clear_exception(env: &mut JNIEnv) {
@@ -160,6 +301,40 @@ fn root_window_insets<'local>(
     } else {
         Ok(Some(insets))
     }
+}
+
+/// 顶部状态栏占用高度（含刘海/挖孔屏 cutout）。
+fn read_top(env: &mut JNIEnv, decor: &JObject) -> JniResult<Option<i32>> {
+    let Some(insets) = root_window_insets(env, decor)? else {
+        return Ok(None);
+    };
+    let sdk = env
+        .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+        .i()?;
+    if sdk >= API_INSETS_TYPE {
+        let bars = env
+            .call_static_method(
+                "android/view/WindowInsets$Type",
+                "statusBars",
+                "()I",
+                &[],
+            )?
+            .i()?;
+        let insets_obj = env
+            .call_method(
+                &insets,
+                "getInsets",
+                "(I)Landroid/graphics/Insets;",
+                &[JValue::Int(bars)],
+            )?
+            .l()?;
+        return Ok(Some(env.get_field(&insets_obj, "top", "I")?.i()?.max(0)));
+    }
+    Ok(Some(
+        env.call_method(&insets, "getSystemWindowInsetTop", "()I", &[])?
+            .i()?
+            .max(0),
+    ))
 }
 
 /// 底部被系统占用的高度：三键导航栏与手势条取大。

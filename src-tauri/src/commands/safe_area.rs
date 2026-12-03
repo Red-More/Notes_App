@@ -16,10 +16,14 @@
 
 use serde::Serialize;
 
-/// 底部系统栏与软键盘各占多少高度，单位是**物理像素**（前端按 devicePixelRatio
-/// 折成 CSS px）。
+/// 系统栏与软键盘各占多少高度，单位是**物理像素**（前端按 devicePixelRatio
+/// 折成 CSS px）。Android WebView 既不缩视口也不提供 env(safe-area-inset-*)，
+/// 所以顶部状态栏和底部导航栏都需要从 WindowInsets 原生读取。
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct SafeAreaInsets {
+    /// 顶部状态栏（含刘海/挖孔屏）占用高度。
+    pub top: i32,
+    /// 底部导航栏（三键/手势条）占用高度。
     pub bottom: i32,
     /// 软键盘占用高度；0 表示键盘没弹起。
     pub ime: i32,
@@ -42,6 +46,23 @@ pub async fn safe_area_insets(
     }
 }
 
+/// 让系统栏图标的明暗跟随应用主题（而不是系统主题）。应用有独立的
+/// light/dark/system 主题开关，而 Android 主题只按系统暗色模式决定
+/// `windowLightStatusBar`：系统深色 + 应用浅色时系统会画白图标，叠在
+/// 浅色页面上就表现为“状态栏图标被白色背景盖住”。前端每次主题生效后调用。
+#[tauri::command]
+pub fn set_status_bar_appearance(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        android::apply_appearance(&window, dark)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (window, dark);
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -58,38 +79,56 @@ mod android {
     /// 只报告一次读取失败，避免每秒刷日志，又不会让故障彻底静默。
     static REPORTED: AtomicBool = AtomicBool::new(false);
     /// 上一次读到的值，用来把「值变化」记进日志（轮询不该刷屏）。
+    static LAST_TOP: AtomicI32 = AtomicI32::new(i32::MIN);
     static LAST_BOTTOM: AtomicI32 = AtomicI32::new(i32::MIN);
     static LAST_IME: AtomicI32 = AtomicI32::new(i32::MIN);
 
+    /// 把应用主题的明暗投递到 UI 线程上的系统栏图标同步（fire-and-forget，
+    /// 不需要回传值；失败只影响图标对比度，不值得阻塞调用方）。
+    pub fn apply_appearance(window: &WebviewWindow, dark: bool) -> Result<(), String> {
+        window
+            .with_webview(move |webview| {
+                webview.jni_handle().exec(move |env, activity, _webview| {
+                    android_jni::set_status_bar_appearance(env, &activity, dark);
+                })
+            })
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn read(window: &WebviewWindow) -> Result<Option<SafeAreaInsets>, String> {
-        let (tx, rx) = tokio::sync::oneshot::channel::<Option<(i32, i32)>>();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<(i32, i32, i32)>>();
         window
             .with_webview(move |webview| {
                 // exec 在 WebView 线程（即 UI 线程）上回调，并直接给出 Activity。
-                webview.jni_handle().exec(move |env, activity, _webview| {
-                    // 顺带将 edge-to-edge 申请上；内部有 once 标记，不会重复执行。
-                    android_jni::ensure_edge_to_edge(env, activity);
-                    let pair =
-                        android_jni::read_bottom_and_ime(env, activity).unwrap_or_else(|e| {
+                webview.jni_handle().exec(move |env, activity, webview| {
+                    // 一次性完成四件事：Activity Window 背景透明 + 系统栏透明
+                    // + 内容铺满系统栏 + WebView 背景透明。任何一步失败都会记
+                    // warn 日志，不再静默吞异常。
+                    android_jni::ensure_edge_to_edge(env, activity, webview);
+                    let triple =
+                        android_jni::read_insets(env, activity).unwrap_or_else(|e| {
                             if !REPORTED.swap(true, Ordering::Relaxed) {
                                 log::warn!("window insets unavailable: {e}");
                             }
                             None
                         });
-                    let _ = tx.send(pair);
+                    let _ = tx.send(triple);
                 })
             })
             .map_err(|e| e.to_string())?;
 
         match tokio::time::timeout(TIMEOUT, rx).await {
-            Ok(Ok(Some((bottom, ime)))) => {
+            Ok(Ok(Some((top, bottom, ime)))) => {
+                if LAST_TOP.swap(top, Ordering::Relaxed) != top {
+                    log::info!("safe area top inset: {top}px (physical)");
+                }
                 if LAST_BOTTOM.swap(bottom, Ordering::Relaxed) != bottom {
                     log::info!("safe area bottom inset: {bottom}px (physical)");
                 }
                 if LAST_IME.swap(ime, Ordering::Relaxed) != ime {
                     log::info!("keyboard ime inset: {ime}px (physical)");
                 }
-                Ok(Some(SafeAreaInsets { bottom, ime }))
+                Ok(Some(SafeAreaInsets { top, bottom, ime }))
             }
             // 读不到（首次布局未完成 / 超时）：让前端保留上一次的值。
             _ => Ok(None),
