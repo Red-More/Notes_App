@@ -1,0 +1,150 @@
+/* Launch screen styles (kept out of index.html so Tauri never rewrites the CSP
+   style-src with a nonce, which would block CodeMirror's runtime styles). */
+html,
+body {
+  margin: 0;
+}
+
+#boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f7f7f9;
+  color: #1f2128;
+  opacity: 1;
+  will-change: opacity;
+  transition: opacity 280ms cubic-bezier(0.4, 0, 0.2, 1);
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-theme='dark'] #boot-splash {
+  background: #17181c;
+  color: #e8e9ed;
+}
+
+#boot-splash.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Soft accent halo; fades in under the static logo so the handoff from
+   the native splash never pops. */
+#boot-splash .boot-halo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 260px;
+  height: 260px;
+  margin: -130px 0 0 -130px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 122, 26, 0.16) 0%, rgba(255, 122, 26, 0) 68%);
+  opacity: 0;
+  animation: boot-halo 700ms ease-out 60ms forwards;
+  pointer-events: none;
+}
+
+html[data-theme='dark'] #boot-splash .boot-halo {
+  background: radial-gradient(circle, rgba(255, 122, 26, 0.22) 0%, rgba(255, 122, 26, 0) 68%);
+}
+
+@keyframes boot-halo {
+  to {
+    opacity: 1;
+  }
+}
+
+#boot-splash .boot-mark {
+  position: relative;
+  z-index: 1;
+  width: 96px;
+  height: 96px;
+  opacity: 0;
+  transform: scale(0.86);
+  transform-origin: center;
+  animation: boot-mark 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes boot-mark {
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+#boot-splash .boot-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(50% + 76px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  opacity: 0;
+  transform: translateY(8px);
+  animation: boot-footer 300ms cubic-bezier(0.22, 1, 0.36, 1) 470ms forwards;
+}
+
+@keyframes boot-footer {
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+#boot-splash .boot-brand {
+  font-family: system-ui, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Roboto, sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.18em;
+  text-indent: 0.18em;
+}
+
+#boot-splash .boot-bar {
+  width: 84px;
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 122, 26, 0.16);
+}
+
+#boot-splash .boot-bar > span {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: inherit;
+  background: #ff7a1a;
+  box-shadow: 0 0 8px rgba(255, 122, 26, 0.55);
+  animation: boot-slide 1.15s cubic-bezier(0.65, 0, 0.35, 1) 470ms infinite;
+}
+
+@keyframes boot-slide {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #boot-splash {
+    transition: none;
+  }
+  #boot-splash .boot-halo,
+  #boot-splash .boot-mark,
+  #boot-splash .boot-footer {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  #boot-splash .boot-bar > span {
+    animation: none;
+    width: 100%;
+    box-shadow: none;
+  }
+}

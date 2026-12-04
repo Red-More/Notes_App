@@ -20,6 +20,9 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// NOTE: `generate_context!` reads tauri.conf.json inside a proc-macro whose
+// expansion rustc caches by call-site token. Touching this file forces a fresh
+// expansion after config changes; keep this comment as the trigger point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 窗口一出现就会沿用主题默认的状态栏颜色（Material3 的紫色），而 setup 里的
